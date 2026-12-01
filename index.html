@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAM · Image & Copy</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">▦</span>
+    <div>
+      <h1>NAM · Image & Copy</h1>
+      <p id="dataInfo" class="muted">Sin datos cargados</p>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" class="tab active" data-tab="sheet" aria-selected="true">Hoja</button>
+    <button role="tab" class="tab" data-tab="dash" aria-selected="false">Dashboard</button>
+  </nav>
+  <div class="actions">
+    <label class="refdate" title="Fecha usada para Overdue / Risk Due Date. Por defecto, la fecha de hoy al procesar.">Referencia
+      <input type="date" id="refDate" disabled></label>
+    <button id="btnReprocess" class="btn ghost" title="Vuelve a calcular los estados con la fecha de referencia elegida" disabled>↻ Recalcular</button>
+    <button id="btnDownload" class="btn ghost" disabled>⤓ Consolidado completo</button>
+    <button id="btnMore" class="btn ghost" aria-label="Más opciones">⋯</button>
+    <button id="btnUpload" class="btn primary">⤒ Subir 3 archivos</button>
+  </div>
+</header>
+<div id="demoBanner" class="banner hidden">Estás viendo <b>datos de demostración simulados</b> (temporada FW26, fecha de referencia fija). Sube tus 3 archivos para usar tus datos.</div>
+
+<main>
+  <section id="empty" class="empty hidden">
+    <h2>Todavía no hay datos</h2>
+    <p>Sube los tres archivos (SSR, Cataligent e Inventory). Se procesan en tu navegador y quedan guardados en este equipo para la próxima vez que abras la app.</p>
+    <p class="muted small">🔒 Los archivos no se envían a ningún servidor: todo ocurre en este navegador.</p>
+    <div class="empty-actions">
+      <button class="btn primary" onclick="openUpload()">⤒ Subir archivos</button>
+      <button class="btn" id="btnDemo">Ver demo con datos simulados</button>
+    </div>
+  </section>
+
+  <!-- ===================== HOJA ===================== -->
+  <section id="tab-sheet" class="tabpane">
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Buscar en todas las columnas (ID, nombre, campaña…)" autocomplete="off">
+      <div class="presets" id="presets"></div>
+      <span class="spacer"></span>
+      <span id="rowCount" class="count"></span>
+      <button id="btnCols" class="btn small ghost">Columnas ▾</button>
+      <button id="btnFlagAll" class="btn small ghost" title="Marca como Flag todas las filas visibles con el filtro actual">⚑ Marcar filtradas</button>
+      <button id="btnUnflagAll" class="btn small ghost" title="Quita la marca Flag de las filas filtradas">Desmarcar filtradas</button>
+      <button id="btnExport" class="btn small">⤓ Exportar vista</button>
+    </div>
+    <div id="chips" class="chips"></div>
+    <div id="grid" class="grid-wrap" tabindex="0">
+      <table id="table">
+        <colgroup id="colgroup"></colgroup>
+        <thead id="thead"></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== DASHBOARD ===================== -->
+  <section id="tab-dash" class="tabpane hidden">
+    <div class="toolbar dash-tools">
+      <label class="check"><input type="checkbox" id="useFilters" checked> Usar los filtros de la hoja</label>
+      <span id="dashScope" class="muted"></span>
+      <span class="spacer"></span>
+      <label>Agrupar categorías por
+        <select id="dimSelect"></select>
+      </label>
+    </div>
+    <div id="kpis" class="kpis"></div>
+    <div class="dash-grid">
+      <article class="card wide">
+        <header><h3 id="hImg">Estado de imagen por categoría</h3><p class="muted">Haz clic en un segmento para ver esas filas en la hoja.</p></header>
+        <div class="legend" id="legImg"></div>
+        <div id="chartImg" class="hbars"></div>
+      </article>
+      <article class="card wide">
+        <header><h3 id="hCopy">Estado de copy por categoría</h3><p class="muted">Haz clic en un segmento para ver esas filas en la hoja.</p></header>
+        <div class="legend" id="legCopy"></div>
+        <div id="chartCopy" class="hbars"></div>
+      </article>
+      <article class="card wide">
+        <header><h3>Lanzamientos por mes (Online From)</h3><p class="muted">Preparación de cada artículo según su mes de lanzamiento.</p></header>
+        <div class="legend" id="legMonth"></div>
+        <div id="chartMonth" class="cols"></div>
+      </article>
+      <article class="card wide">
+        <header><h3>Production Location</h3><p class="muted">Solo artículos comprados con orden en Cataligent. Clic en una fila para filtrarla.</p></header>
+        <div id="locTable" class="tablewrap"></div>
+      </article>
+      <article class="card wide">
+        <header><h3>Próximos lanzamientos con pendientes</h3><p class="muted">Online From en los próximos <select id="horizon"><option>14</option><option selected>30</option><option>60</option></select> días con imagen o copy sin disponible.</p></header>
+        <div id="upcoming" class="tablewrap"></div>
+      </article>
+      <article class="card"><header><h3>Image Due Date Status</h3></header><div id="dImgDue" class="blist"></div></article>
+      <article class="card"><header><h3>Copy Due Date Status</h3></header><div id="dCopyDue" class="blist"></div></article>
+      <article class="card"><header><h3>Product Receipt Status</h3></header><div id="dReceipt" class="blist"></div></article>
+      <article class="card"><header><h3>US Copy Availability</h3></header><div id="dUsCopy" class="blist"></div></article>
+      <article class="card"><header><h3>Change RID</h3></header><div id="dRid" class="blist"></div></article>
+      <article class="card"><header><h3>Fuentes del último proceso</h3></header><div id="dSources" class="sources"></div></article>
+    </div>
+  </section>
+</main>
+
+<!-- Subida -->
+<div id="uploadModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="upTitle">
+  <div class="modal-box">
+    <h2 id="upTitle">Subir archivos</h2>
+    <p class="muted">Selecciona o arrastra los tres .xlsx a la vez: <b>SSR</b>, <b>Cataligent</b> e <b>Inventory</b>. La app identifica cada uno por sus columnas.</p>
+    <p class="muted small">🔒 Se procesan en este navegador; no se suben a internet.</p>
+    <label id="drop" class="drop">
+      <input id="fileInput" type="file" accept=".xlsx" multiple hidden>
+      <span>Arrastra aquí los 3 archivos o <u>haz clic para elegirlos</u></span>
+    </label>
+    <ul id="fileList" class="filelist"></ul>
+    <p id="upMsg" class="msg"></p>
+    <div class="modal-actions">
+      <button class="btn ghost" onclick="closeUpload()">Cancelar</button>
+      <button id="btnProcess" class="btn primary" disabled>Procesar</button>
+    </div>
+  </div>
+</div>
+
+<div id="moreMenu" class="popover menu hidden">
+  <button data-m="demo">Cargar datos de demostración</button>
+  <button data-m="flagsOut">Exportar marcas ⚑ (.json)</button>
+  <label class="as-btn">Importar marcas ⚑ (.json)<input type="file" id="flagsIn" accept=".json,application/json" hidden></label>
+  <hr>
+  <button data-m="wipe" class="danger">Borrar todos los datos de este navegador</button>
+</div>
+<div id="busy" class="busy hidden"><div class="busy-box"><div class="spin"></div><span id="busyMsg">Procesando…</span></div></div>
+<div id="colMenu" class="popover hidden"></div>
+<div id="filterPop" class="popover filter hidden"></div>
+<div id="tip" class="tip hidden"></div>
+<div id="toast" class="toast hidden"></div>
+<script src="xlsx.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
