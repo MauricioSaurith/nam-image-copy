@@ -33,16 +33,17 @@ const XLSX = (() => {
       const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
       const off = dv.getUint32(p + 42, true);
       const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
-      entries[name] = { method, csize, off };
+      entries[name.replace(/^\/+/, '').toLowerCase()] = { method, csize, off };
       p += 46 + nlen + xlen + clen;
     }
     return {
       names: Object.keys(entries),
+      /** XML text of a part, with namespace prefixes removed from element names (<x:row> → <row>). */
       async text(name) {
-        const e = entries[name]; if (!e) return null;
+        const e = entries[String(name).replace(/^\/+/, '').toLowerCase()]; if (!e) return null;
         const start = e.off + 30 + dv.getUint16(e.off + 26, true) + dv.getUint16(e.off + 28, true);
         const raw = u8.subarray(start, start + e.csize);
-        return dec.decode(e.method === 8 ? await inflate(raw) : raw);
+        return dec.decode(e.method === 8 ? await inflate(raw) : raw).replace(/<(\/?)[A-Za-z_][\w.-]*:/g, '<$1');
       },
     };
   }
@@ -51,14 +52,34 @@ const XLSX = (() => {
   const attr = (s, name) => { const m = s.match(new RegExp('\\b' + name + '="([^"]*)"')); return m ? m[1] : null; };
   const texts = s => { let out = ''; const re = /<t(?:\s[^>]*)?>([^<]*)<\/t>/g; let m; while ((m = re.exec(s))) out += m[1]; return unxml(out); };
 
+  /** Relationships of a part: Map id → {type, path}, targets resolved against the part's folder. */
+  async function relsOf(z, part) {
+    const dir = part.includes('/') ? part.slice(0, part.lastIndexOf('/') + 1) : '';
+    const xmlRels = await z.text(dir + '_rels/' + part.slice(dir.length) + '.rels');
+    const out = new Map();
+    if (!xmlRels) return out;
+    for (const m of xmlRels.matchAll(/<Relationship\b([^>]*?)\/?>/g)) {
+      let t = attr(m[1], 'Target') || '';
+      if (t.startsWith('/')) t = t.slice(1);
+      else { const parts = (dir + t).split('/'), res = []; for (const p of parts) { if (p === '..') res.pop(); else if (p !== '.') res.push(p); } t = res.join('/'); }
+      out.set(attr(m[1], 'Id'), { type: attr(m[1], 'Type') || '', path: t });
+    }
+    return out;
+  }
+  const byType = (rels, suffix) => { for (const r of rels.values()) if (r.type.endsWith('/' + suffix)) return r.path; return null; };
+
   /** Returns {sheet, rows}: rows are arrays of string | number | Date | null */
   async function read(buf) {
     const z = await unzip(buf);
+    const wbPath = byType(await relsOf(z, ''), 'officeDocument') || 'xl/workbook.xml';
+    const wb = await z.text(wbPath);
+    if (!wb) throw new Error('the workbook part was not found');
+    const wbRels = await relsOf(z, wbPath);
     const shared = [];
-    const ss = await z.text('xl/sharedStrings.xml');
-    if (ss) { const re = /<si>([\s\S]*?)<\/si>/g; let m; while ((m = re.exec(ss))) shared.push(texts(m[1])); }
+    const ss = await z.text(byType(wbRels, 'sharedStrings') || 'xl/sharedStrings.xml');
+    if (ss) { const re = /<si\b[^>]*>([\s\S]*?)<\/si>/g; let m; while ((m = re.exec(ss))) shared.push(texts(m[1])); }
     const dateStyles = new Set();
-    const st = await z.text('xl/styles.xml');
+    const st = await z.text(byType(wbRels, 'styles') || 'xl/styles.xml');
     if (st) {
       const custom = {};
       const nf = st.match(/<numFmts[\s\S]*?<\/numFmts>/);
@@ -72,18 +93,14 @@ const XLSX = (() => {
         if (DATE_FMT_IDS.has(id) || custom[id]) dateStyles.add(String(i));
       });
     }
-    const wb = await z.text('xl/workbook.xml');
-    const sm = wb.match(/<sheet\b([^>]*)\/?>/);
+    const sm = wb.match(/<sheet\b([^>]*?)\/?>/);
+    if (!sm) throw new Error('the workbook has no sheets');
     const sheet = unxml(attr(sm[1], 'name') || 'Sheet1');
-    const rid = attr(sm[1], 'r:id');
-    let path = 'xl/worksheets/sheet1.xml';
-    const rels = await z.text('xl/_rels/workbook.xml.rels');
-    if (rels && rid) {
-      for (const m of rels.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
-        if (attr(m[1], 'Id') === rid) { const t = attr(m[1], 'Target').replace(/^\//, ''); path = t.startsWith('xl/') ? t : 'xl/' + t; }
-      }
-    }
+    const ridM = sm[1].match(/\b[\w.-]+:id="([^"]*)"/);
+    const rel = ridM && wbRels.get(ridM[1]);
+    const path = rel ? rel.path : (byType(wbRels, 'worksheet') || 'xl/worksheets/sheet1.xml');
     const x = await z.text(path);
+    if (!x) throw new Error(`the first sheet ("${sheet}") was not found`);
     const rows = [];
     const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
     const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
