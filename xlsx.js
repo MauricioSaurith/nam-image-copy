@@ -39,6 +39,14 @@ const XLSX = (() => {
     return {
       names: Object.keys(entries),
       /** XML text of a part, with namespace prefixes removed from element names (<x:row> → <row>). */
+      /** Decompressed, decoded part as a ReadableStream of strings (for parts too large for one string). */
+      stream(name) {
+        const e = entries[String(name).replace(/^\/+/, '').toLowerCase()]; if (!e) return null;
+        const start = e.off + 30 + dv.getUint16(e.off + 26, true) + dv.getUint16(e.off + 28, true);
+        let s = new Blob([u8.subarray(start, start + e.csize)]).stream();
+        if (e.method === 8) s = s.pipeThrough(new DecompressionStream('deflate-raw'));
+        return s.pipeThrough(new TextDecoderStream());
+      },
       async text(name) {
         const e = entries[String(name).replace(/^\/+/, '').toLowerCase()]; if (!e) return null;
         const start = e.off + 30 + dv.getUint16(e.off + 26, true) + dv.getUint16(e.off + 28, true);
@@ -68,16 +76,58 @@ const XLSX = (() => {
   }
   const byType = (rels, suffix) => { for (const r of rels.values()) if (r.type.endsWith('/' + suffix)) return r.path; return null; };
 
-  /** Returns {sheet, rows}: rows are arrays of string | number | Date | null */
-  async function read(buf) {
+  /** Calls fn(elementXml) for every complete <tag …>…</tag> element of a part, decompressing and decoding it as a
+      stream, so parts larger than the browser's maximum string size can be read. Namespace prefixes are removed.
+      fn may return false to stop early. Returns false if the part does not exist. */
+  async function eachElement(z, name, tag, fn) {
+    const st = z.stream(name);
+    if (!st) return false;
+    const reader = st.getReader();
+    let buf = '', prefix = null, open = '', close = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      if (prefix === null) {
+        const m = buf.match(/<([\w.-]+:)?(worksheet|sst|chartsheet)[\s>]/);
+        if (!m && buf.length < 1e6) continue;
+        prefix = m && m[1] ? m[1] : '';
+        open = '<' + prefix + tag; close = '</' + prefix + tag + '>';
+      }
+      let pos = 0;
+      for (;;) {
+        const s = buf.indexOf(open, pos);
+        if (s < 0) { pos = Math.max(pos, buf.length - open.length); break; }
+        const nc = buf.charCodeAt(s + open.length);
+        if (Number.isNaN(nc)) { pos = s; break; }
+        if (nc !== 32 && nc !== 62 && nc !== 47 && nc !== 9 && nc !== 10 && nc !== 13) { pos = s + 1; continue; }
+        const gt = buf.indexOf('>', s);
+        if (gt < 0) { pos = s; break; }
+        let end;
+        if (buf.charCodeAt(gt - 1) === 47) end = gt + 1;
+        else { const c = buf.indexOf(close, gt); if (c < 0) { pos = s; break; } end = c + close.length; }
+        let el = buf.slice(s, end);
+        if (prefix) el = el.replace(/<(\/?)[A-Za-z_][\w.-]*:/g, '<$1');
+        pos = end;
+        if (fn(el) === false) { await reader.cancel(); return true; }
+      }
+      buf = buf.slice(pos);
+    }
+    return true;
+  }
+
+  /** Returns {sheet, rows, total}: rows are arrays of string | number | Date | null.
+      opts.maxRows: stop after that many rows (used to peek at headers).
+      opts.filter(row, index): keep only rows for which it returns true (index = 0-based sheet row). Without a
+      filter, missing rows are padded so rows[i] is sheet row i. total = rows found in the sheet. */
+  async function read(buf, opts = {}) {
     const z = await unzip(buf);
     const wbPath = byType(await relsOf(z, ''), 'officeDocument') || 'xl/workbook.xml';
     const wb = await z.text(wbPath);
     if (!wb) throw new Error('the workbook part was not found');
     const wbRels = await relsOf(z, wbPath);
     const shared = [];
-    const ss = await z.text(byType(wbRels, 'sharedStrings') || 'xl/sharedStrings.xml');
-    if (ss) { const re = /<si\b[^>]*>([\s\S]*?)<\/si>/g; let m; while ((m = re.exec(ss))) shared.push(texts(m[1])); }
+    await eachElement(z, byType(wbRels, 'sharedStrings') || 'xl/sharedStrings.xml', 'si', el => { shared.push(texts(el)); });
     const dateStyles = new Set();
     const st = await z.text(byType(wbRels, 'styles') || 'xl/styles.xml');
     if (st) {
@@ -99,27 +149,29 @@ const XLSX = (() => {
     const ridM = sm[1].match(/\b[\w.-]+:id="([^"]*)"/);
     const rel = ridM && wbRels.get(ridM[1]);
     const path = rel ? rel.path : (byType(wbRels, 'worksheet') || 'xl/worksheets/sheet1.xml');
-    const x = await z.text(path);
-    if (!x) throw new Error(`the first sheet ("${sheet}") was not found`);
+
     const rows = [];
-    const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
     const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
-    let rm;
-    while ((rm = rowRe.exec(x))) {
-      const r = attr(rm[1], 'r');
-      const idx = r ? +r - 1 : rows.length;
-      while (rows.length < idx) rows.push([]);
+    let total = 0, next = 0;
+    const found = await eachElement(z, path, 'row', el => {
+      const gt = el.indexOf('>');
+      const head = el.slice(4, el.charCodeAt(gt - 1) === 47 ? gt - 1 : gt);
+      const body = el.charCodeAt(gt - 1) === 47 ? '' : el.slice(gt + 1, el.length - 6);
+      const r = attr(head, 'r');
+      const idx = r ? +r - 1 : next;
+      next = idx + 1;
+      total++;
       const row = [];
-      if (rm[2]) {
+      if (body) {
         let cm; cellRe.lastIndex = 0;
-        while ((cm = cellRe.exec(rm[2]))) {
-          const a = cm[1], body = cm[2] || '';
+        while ((cm = cellRe.exec(body))) {
+          const a = cm[1], cb = cm[2] || '';
           const ref = attr(a, 'r'); const ci = ref ? colIndex(ref) : row.length;
           const t = attr(a, 't'), s = attr(a, 's');
-          const vm = body.match(/<v>([^<]*)<\/v>/);
+          const vm = cb.match(/<v>([^<]*)<\/v>/);
           let val = null;
           if (t === 's' && vm) val = shared[+vm[1]];
-          else if (t === 'inlineStr') val = texts(body);
+          else if (t === 'inlineStr') val = texts(cb);
           else if (t === 'str' || t === 'e') val = vm ? unxml(vm[1]) : null;
           else if (t === 'b') val = vm && vm[1] === '1' ? 'TRUE' : 'FALSE';
           else if (vm && vm[1] !== '') {
@@ -131,9 +183,12 @@ const XLSX = (() => {
           row.push(val);
         }
       }
-      rows.push(row);
-    }
-    return { sheet, rows };
+      if (opts.filter) { if (opts.filter(row, idx)) rows.push(row); }
+      else { while (rows.length < idx) rows.push([]); rows.push(row); }
+      if (opts.maxRows && total >= opts.maxRows) return false;
+    });
+    if (!found) throw new Error(`the first sheet ("${sheet}") was not found`);
+    return { sheet, rows, total };
   }
 
   /* ----------------------------------------------------------- writing */

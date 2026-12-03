@@ -218,6 +218,8 @@ const ENGINE = (() => {
   function prepare(sources, prevSnap) {
     const [inv, invInfo] = loadInventory(sources.inv.rows);
     const [cat, catInfo] = loadCataligent(sources.cat.rows);
+    invInfo.rows_in_file = sources.inv.total ?? sources.inv.rows.length;
+    catInfo.rows_in_file = sources.cat.total ?? sources.cat.rows.length;
     const rows = sources.ssr.rows;
     let h = findHeader(rows, ['<ID>', 'ID']);
     if (h < 0) h = 0;
@@ -374,20 +376,48 @@ const ENGINE = (() => {
   }
 
   /* ------------------------------------------------------------ file identification */
-  async function readSources(files) {
-    const sources = {};
-    for (const f of files) {
-      let parsed;
-      try { parsed = await XLSX.read(f.buf); } catch (e) { throw new Error(`"${f.name}" could not be read as an Excel file (${e.message}).`); }
-      const kind = detectKind(parsed.rows);
-      if (!kind) throw new Error(`"${f.name}" could not be identified as SSR, Cataligent or Inventory (no known header found).`);
-      if (sources[kind]) throw new Error(`Two files look like the same type: "${sources[kind].name}" and "${f.name}".`);
-      sources[kind] = { name: f.name, rows: parsed.rows };
-    }
+  /** files: [{name, buf}]. Identifies each file by its headers, reads the SSR, then reads Cataligent and Inventory
+      keeping only the rows of SSR articles (plus the header rows), so very large exports fit in memory.
+      progress(msg) is called before each long step. */
+  async function readSources(files, progress = () => {}) {
     const label = { ssr: 'SSR (PIM)', cat: 'Cataligent', inv: 'Inventory' };
-    const missing = ['ssr', 'cat', 'inv'].filter(k => !sources[k]);
+    const readOrFail = async (f, opts) => {
+      try { return await XLSX.read(f.buf, opts); } catch (e) { throw new Error(`"${f.name}" could not be read as an Excel file (${e.message}).`); }
+    };
+    const heads = {};
+    for (const f of files) {
+      const peek = await readOrFail(f, { maxRows: 15 });
+      const kind = detectKind(peek.rows);
+      if (!kind) throw new Error(`"${f.name}" could not be identified as SSR, Cataligent or Inventory (no known header found).`);
+      if (heads[kind]) throw new Error(`Two files look like the same type: "${heads[kind].f.name}" and "${f.name}".`);
+      heads[kind] = { f, peek };
+    }
+    const missing = ['ssr', 'cat', 'inv'].filter(k => !heads[k]);
     if (missing.length) throw new Error('Missing file: ' + missing.map(m => label[m]).join(', ') + '.');
-    return sources;
+
+    await progress(`Reading ${heads.ssr.f.name}…`);
+    const ssr = await readOrFail(heads.ssr.f);
+    let hs = findHeader(ssr.rows, ['<ID>', 'ID']);
+    if (hs < 0) hs = 0;
+    const idCol = mapFields(ssr.rows[hs].map(text), [SSR_FIELDS[0]], 'SSR')['ID'];
+    const ids = new Set();
+    for (const r of ssr.rows.slice(hs + 1)) { const id = cleanId(r[idCol]); if (id) ids.add(id); }
+
+    // Keep header rows and the rows whose key is an SSR article. Peek rows are padded, so their index = sheet row.
+    const keep = (peek, header) => {
+      const hr = findHeader(peek.rows, [header]);
+      if (hr < 0) return undefined; // the loader reports the missing column
+      const col = peek.rows[hr].map(norm).indexOf(norm(header));
+      return (row, idx) => idx <= hr || ids.has(cleanId(row[col]));
+    };
+    const out = { ssr: { name: heads.ssr.f.name, rows: ssr.rows, total: ssr.total } };
+    for (const [k, header] of [['cat', 'Article ID'], ['inv', 'Article Details']]) {
+      const h = heads[k];
+      await progress(`Reading ${h.f.name}…`);
+      const res = await readOrFail(h.f, { filter: keep(h.peek, header) });
+      out[k] = { name: h.f.name, rows: res.rows, total: res.total };
+    }
+    return out;
   }
 
   /* ------------------------------------------------------------ rules (shown in the app and the Excel) */

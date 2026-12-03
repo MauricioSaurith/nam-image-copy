@@ -652,8 +652,8 @@ function sources() {
   const m = S.prepared.meta, f = m.files;
   $('#dSources').innerHTML = `<dl>
     <dt>SSR</dt><dd>${esc(f.ssr)} · ${fmt(m.ssr.articles)} unique articles</dd>
-    <dt>Cataligent</dt><dd>${esc(f.cat)} · ${fmt(m.cataligent.rows)} rows · ${fmt(m.cataligent.articles)} articles</dd>
-    <dt>Inventory</dt><dd>${esc(f.inv)} · ${fmt(m.inventory.articles)} articles · ${fmt(m.inventory.skipped)} total/blank rows skipped</dd>
+    <dt>Cataligent</dt><dd>${esc(f.cat)} · ${fmt(m.cataligent.rows_in_file ?? m.cataligent.rows)} rows in file · ${fmt(m.cataligent.articles)} SSR articles with an order</dd>
+    <dt>Inventory</dt><dd>${esc(f.inv)} · ${fmt(m.inventory.rows_in_file ?? m.inventory.lines)} rows in file · ${fmt(m.inventory.articles)} SSR articles found</dd>
     <dt>Compared with</dt><dd>${m.compared_with_previous ? `previous load · ${fmt(m.launch_changes)} launch date change(s)` : 'nothing (first load)'}</dd></dl>` +
     warningsList(m).map(w => `<div class="warn">! ${esc(w)}</div>`).join('');
 }
@@ -711,7 +711,7 @@ async function processUpload() {
     await busy('Reading the files…');
     const files = [];
     for (const f of picked) files.push({ name: f.name, buf: await f.arrayBuffer() });
-    const sources = await ENGINE.readSources(files);
+    const sources = await ENGINE.readSources(files, busy);
     await busy('Crossing SSR, Cataligent and Inventory…');
     const prev = await DB.get('prepared');
     const prepared = ENGINE.prepare(sources, prev ? prev.snap : null);  // throws before anything is stored
