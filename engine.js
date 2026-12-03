@@ -1,246 +1,453 @@
 'use strict';
-/* Reglas de consolidación PIM (SSR) + Cataligent + Inventory.
-   Orden: Inventory → PIM Image → PIM Copy → NOVA Image → Order in Cataligent →
-   columnas de Cataligent → Image Due Date Status → Copy Due Date Status → Change RID →
-   Image Status / Copy Status. */
+/* NAM Image & Copy Report — rules engine.
+   Phase 1 (prepare): read the three files, normalise and cross them by Article ID. Date-independent; stored.
+   Phase 2 (evaluate): apply every rule with TODAY. Runs on every open, so date states are never stale.
+   Evaluation order: Inventory → PIM Image → PIM Copy → NOVA Image → Order in Cataligent → Cataligent columns →
+   Image Due Date Status → Copy Due Date Status → Change RID → Image Status → Copy Status → Action Needed. */
 
 const ENGINE = (() => {
-  const NB = 'Not Bought', ORDER = 'Order';
+  const NB = 'Not Bought', ORDER = 'Order', NO_DATA = 'No Data';
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const FINAL = ['ID', 'Holiday Category', 'Campaign', 'B2C Product Name', 'Sport', 'Activity', 'Label', 'Month', 'Year',
-    'Preview From', 'Online From', 'Online To', 'Inventory', 'PIM Image', 'NOVA Image', 'Image Launch Date', 'Image Due Date',
-    'Image Status', 'PIM Copy', 'US Copy Due Date', 'Copy Status', 'Order in Cataligent', 'RID', 'Production Location',
-    'Product Receipt Status', 'Change RID'];
-  const EXTRA = ['US Copy Availability', 'Image Due Date Status', 'Copy Due Date Status', 'Inventory Total'];
-  const CONTEXT = {
-    'Key Category': ['SPM - Key Category', 'Key Category'], 'Sports Category': ['SPM - Sports Category', 'Sports Category'],
-    'RMH Category': ['SPM - RMH Category'], 'Product Division': ['SPM - Product Division', 'PIM - adidas Division'],
-    'Gender': ['SPM - Gender'], 'Business Unit': ['SPM - Business Unit'], 'Product Manager': ['Product Manager'],
-    'Report Season': ['Report Season'],
+
+  const COLUMNS = ['ID', 'Action Needed', 'Campaign', 'B2C Product Name', 'Sport', 'Activity', 'Label', 'Month', 'Year',
+    'Preview From', 'Online From', 'Online To', 'Launch Date', 'Launch Source', 'Days to Launch', 'Launch Date Changed',
+    'Inventory', 'Inventory Total', 'PIM Image', 'NOVA Image', 'Image Launch Date', 'Image Due Date', 'Image Status',
+    'PIM Copy', 'US Copy Due Date', 'Copy Status', 'Order in Cataligent', 'RID', 'Production Location',
+    'Product Receipt Status', 'Change RID', 'Image Due Date Status', 'Copy Due Date Status', 'US Copy Availability',
+    'Launch Date Change Detail'];
+  const GROUPS = [
+    ['ARTICLE DETAILS', ['ID', 'Action Needed', 'Campaign', 'B2C Product Name', 'Sport', 'Activity', 'Label']],
+    ['LAUNCH DETAILS', ['Month', 'Year', 'Preview From', 'Online From', 'Online To', 'Launch Date', 'Launch Source', 'Days to Launch', 'Launch Date Changed']],
+    ['MARKET / STOCK', ['Inventory', 'Inventory Total']],
+    ['IMAGE', ['PIM Image', 'NOVA Image', 'Image Launch Date', 'Image Due Date', 'Image Status']],
+    ['COPY', ['PIM Copy', 'US Copy Due Date', 'Copy Status']],
+    ['CATALIGENT', ['Order in Cataligent', 'RID', 'Production Location', 'Product Receipt Status', 'Change RID',
+      'Image Due Date Status', 'Copy Due Date Status', 'US Copy Availability', 'Launch Date Change Detail']],
+  ];
+  const DATE_COLS = new Set(['Preview From', 'Online From', 'Online To', 'Launch Date', 'Image Launch Date', 'Image Due Date', 'US Copy Due Date', 'RID']);
+  const NUM_COLS = new Set(['Days to Launch', 'Inventory Total']);
+
+  const ACTIONS = {
+    NB: 'No Action Needed - Not Bought',
+    AVAILABLE: 'No Action Needed - Asset Available',
+    ORDER_BOTH: 'Action Needed - Order Image & Copy',
+    ORDER_IMG: 'Action Needed - Order Image',
+    ORDER_COPY: 'Action Needed - Order Copy',
+    OD_BOTH: 'Image and Copy Overdue',
+    OD_IMG: 'Image Overdue',
+    OD_COPY: 'Copy Overdue',
+    FLAG: 'Flag to Studio - ',
+    RISK: 'At Risk - Due Date Too Close to Launch',
+    RID: 'Update RID',
+    TRACK: 'No Action Needed - On Track',
   };
-  const DATE_COLS = new Set(['Preview From', 'Online From', 'Online To', 'Image Launch Date', 'Image Due Date', 'US Copy Due Date', 'RID']);
-  const SSR_FIELDS = {
-    'ID': ['<ID>', 'ID', 'Article ID', 'Article'], 'Holiday Category': ['Holiday Category'],
-    'Campaign': ['PIM - Campaign (FreeText)', 'Campaign'], 'B2C Product Name': ['B2C Product Name'],
-    'Sport': ['PIM - Sport', 'Sport'], 'Activity': ['PIM - Activity', 'Activity'], 'Label': ['PIM - Label', 'Label'],
-    'Preview From': ['PIM - Preview From (Coming Soon)', 'Preview From'], 'Online From': ['PIM - Online From', 'Online From'],
-    'Online To': ['PIM - Online To', 'Online To'],
-    'Primary Product Image': ['Primary Product Image', 'DAD -PrimaryProductImage (Link to Cloud)', 'DAD - Primary Product Image'],
-    'B2C Copy Short': ['B2C Copy Short'], 'NOVA Image Completed Image': ['NOVA Image Completed Image', 'Nova - Image Completed'],
-  };
-  const CAT_FIELDS = {
-    'Article ID': ['Article ID'], 'RID': ['RID'], 'Image Due Date': ['Image Due Date'], 'Image Launch Date': ['Image Launch Date'],
-    'Production Location': ['Production Location'], 'Product Receipt Status': ['Product Receipt Status'],
-    'US Copy Availability': ['US Copy Availability', 'US Copy Status'], 'Copy Due Date': ['US Copy Due Date', 'Copy Due Date'],
+  /** Display order (priority) of Action Needed values, for legends and the dashboard. */
+  const ACTION_ORDER = [
+    'Image and Copy Overdue', 'Image Overdue', 'Copy Overdue',
+    'Launch Imminent - Image & Copy Missing', 'Launch Imminent - Image Missing', 'Launch Imminent - Copy Missing',
+    'Launch Imminent - Image & Copy Missing (Launched)', 'Launch Imminent - Image Missing (Launched)', 'Launch Imminent - Copy Missing (Launched)',
+    'Action Needed - Order Image & Copy', 'Action Needed - Order Image', 'Action Needed - Order Copy',
+    'Flag to Studio - Image & Copy', 'Flag to Studio - Image', 'Flag to Studio - Copy',
+    'At Risk - Due Date Too Close to Launch', 'Update RID',
+    'No Action Needed - On Track', 'No Action Needed - Asset Available', 'No Action Needed - Not Bought',
+  ];
+  /** Who receives each action. */
+  const reportTo = a => {
+    if (a.startsWith('No Action')) return '—';
+    if (a.startsWith('Action Needed - Order')) return 'Cataligent order owner';
+    if (a === 'Update RID') return 'RID owner';
+    return 'Production Location owner';
   };
 
+  /* ------------------------------------------------------------ column lookup */
   const norm = h => String(h ?? '').toLowerCase().replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
+  const squash = h => norm(h).replace(/[^a-z0-9]/g, '');
+  const SSR_FIELDS = [
+    ['ID', ['ID', 'Article ID', 'Article']],
+    ['Campaign', ['PIM - Campaign (Free text)', 'Campaign']],
+    ['B2C Product Name', ['B2C Product Name']],
+    ['Sport', ['PIM - Sport', 'Sport']],
+    ['Activity', ['PIM - Activity', 'Activity']],
+    ['Label', ['PIM - Label', 'Label']],
+    ['Preview From', ['PIM - Preview From (Coming Soon)', 'Preview From']],
+    ['Online From', ['PIM - Online From', 'Online From']],
+    ['Online To', ['PIM - Online To', 'Online To']],
+    ['PIM Image', ['DAD - Primary Product Image', 'Primary Product Image'], h => squash(h).includes('primaryproductimage')],
+    ['PIM Copy', ['B2C Copy Short']],
+  ];
+  // NOVA: any column that refers to NOVA image completion or asset count. At least one is required.
+  const isNova = h => { const s = squash(h); return s.startsWith('nova') && (s.includes('assetcount') || s.includes('imagecompleted')); };
+  const CAT_FIELDS = [
+    ['Article ID', ['Article ID']],
+    ['RID', ['RID']],
+    ['Image Due Date', ['Image Due Date']],
+    ['Image Launch Date', ['Image Launch Date']],
+    ['Production Location', ['Production Location']],
+    ['Product Receipt Status', ['Product Receipt Status']],
+    ['US Copy Availability', ['US Copy Availability', 'US Copy Status']],
+  ];
+  const CAT_COPY_DUE = ['US Copy Due Date', 'Copy Due Date'];
+
+  function mapFields(headers, fields, file) {
+    const n = headers.map(norm), sq = headers.map(squash), out = {}, missing = [];
+    for (const [f, aliases, test] of fields) {
+      let i = -1;
+      for (const a of aliases) { i = sq.indexOf(squash(a)); if (i >= 0) break; }
+      if (i < 0) for (const a of aliases) { i = n.findIndex(h => h.endsWith(' - ' + norm(a))); if (i >= 0) break; }
+      if (i < 0 && test) i = headers.findIndex(test);
+      if (i < 0) missing.push(f === aliases[aliases.length - 1] ? `"${f}"` : `"${f}" (${aliases.map(a => `"${a}"`).join(' or ')})`); else out[f] = i;
+    }
+    if (missing.length) throw new Error(`${file} file: required column${missing.length > 1 ? 's' : ''} not found: ${missing.join(', ')}. Nothing was processed.`);
+    return out;
+  }
+
+  /* ------------------------------------------------------------ value helpers */
   const iso = d => d.toISOString().slice(0, 10);
   const text = v => {
     if (v === null || v === undefined) return '';
     if (v instanceof Date) return iso(v);
-    if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(v);
     return String(v).trim();
   };
-  const cleanId = v => { let s = text(v); if (s.includes('|')) s = s.split('|')[0]; return s.trim().toUpperCase(); };
+  const cleanId = v => { let s = text(v); if (s.includes('|')) s = s.split('|')[0]; return s.replace(/\s+/g, '').toUpperCase(); };
   const ymd = (y, m, d) => { const t = new Date(Date.UTC(y, m - 1, d)); return t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? t : null; };
-  const serial = n => (n > 20000 && n < 80000) ? new Date(XLSX.EPOCH + Math.round(n) * 864e5) : null;
+  const serial = n => (n > 20000 && n < 80000) ? new Date(XLSX.EPOCH + Math.floor(n) * 864e5) : null;
 
-  /** Fecha (Date UTC a medianoche) o null. Acepta '2026-12-01 00:00:00', fechas/números de Excel, MM/DD/YYYY, DD.MM.YYYY */
+  /** Day-only Date (UTC midnight) or null. Excel serials/dates, YYYY-MM-DD [hh:mm:ss], MM/DD/YYYY, DD.MM.YYYY. */
   function parseDate(v) {
     if (v === null || v === undefined || v === '') return null;
-    if (v instanceof Date) return new Date(Date.UTC(v.getUTCFullYear(), v.getUTCMonth(), v.getUTCDate()));
+    if (v instanceof Date) return isNaN(v) ? null : new Date(Date.UTC(v.getUTCFullYear(), v.getUTCMonth(), v.getUTCDate()));
     if (typeof v === 'number') return serial(v);
     const s = String(v).trim();
     let m;
     if (/^\d{5}(\.\d+)?$/.test(s)) return serial(+s);
     if ((m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T].*)?$/))) return ymd(+m[1], +m[2], +m[3]);
     if ((m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: .*)?$/))) return +m[1] <= 12 ? ymd(+m[3], +m[1], +m[2]) : ymd(+m[3], +m[2], +m[1]);
-    if ((m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2})(?: .*)?$/))) return ymd(2000 + +m[3], +m[1], +m[2]);
     if ((m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?: .*)?$/))) return ymd(+m[3], +m[2], +m[1]);
     return null;
   }
-  const showDate = v => { const d = parseDate(v); return d ? iso(d) : text(v); };
+  const isoOrNull = v => { const d = parseDate(v); return d ? iso(d) : null; };
   const number = v => {
     if (typeof v === 'number') return v;
     const s = text(v).replace(/,/g, '');
     return /^-?\d+(\.\d+)?$/.test(s) ? +s : null;
   };
-  const days = (a, b) => Math.round((a - b) / 864e5);
+  const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5); // ISO strings
+  const has = v => text(v) !== '';
 
   function findHeader(rows, wanted) {
     const keys = new Set(wanted.map(norm));
-    for (let i = 0; i < Math.min(15, rows.length); i++) if (rows[i].some(c => typeof c === 'string' && keys.has(norm(c)))) return i;
-    return 0;
+    for (let i = 0; i < Math.min(15, rows.length); i++) if ((rows[i] || []).some(c => typeof c === 'string' && keys.has(norm(c)))) return i;
+    return -1;
   }
-  function mapColumns(headers, fields) {
-    const n = headers.map(norm), out = {};
-    for (const [f, cands] of Object.entries(fields)) {
-      for (const c of cands) { const i = n.indexOf(norm(c)); if (i >= 0) { out[f] = i; break; } }
-    }
-    return out;
-  }
-  function detectKind(rows, filename = '') {
+
+  function detectKind(rows) {
     const head = new Set();
-    rows.slice(0, 15).forEach(r => r.forEach(c => { if (typeof c === 'string') head.add(norm(c)); }));
-    const fn = filename.toLowerCase();
-    if (head.has('article details') || fn.includes('inventory')) return 'inv';
+    rows.slice(0, 15).forEach(r => (r || []).forEach(c => { if (typeof c === 'string') head.add(norm(c)); }));
+    if (head.has('article details')) return 'inv';
     if (head.has('article id') && (head.has('image due date') || head.has('rid') || head.has('production location'))) return 'cat';
-    if (head.has('id') || head.has('pim - online from') || head.has('online from') || fn.includes('ssr') || fn.includes('pim')) return 'ssr';
-    if (fn.includes('cataligent')) return 'cat';
+    if ([...head].some(h => h === 'id' || h.endsWith('online from'))) return 'ssr';
     return null;
   }
 
+  /* ------------------------------------------------------------ loaders */
   function loadInventory(rows) {
     const h = findHeader(rows, ['Article Details']);
-    const n = rows[h].map(norm);
-    const idCol = n.includes('article details') ? n.indexOf('article details') : 1;
-    const totals = new Map(); let skipped = 0;
+    if (h < 0) throw new Error('Inventory file: required column "Article Details" (ID | Name) not found. Nothing was processed.');
+    const idCol = rows[h].map(norm).indexOf('article details');
+    const totals = new Map(); let skipped = 0, lines = 0, repeated = 0;
     for (const r of rows.slice(h + 1)) {
       const raw = text(r[idCol]);
-      if (!raw || ['totales', 'total', 'totals', 'grand total'].includes(norm(raw)) || !raw.includes('|')) { skipped++; continue; }
+      if (!raw || !raw.includes('|') || /^(grand )?totals?$|^totales$/i.test(raw)) { skipped++; continue; }
       const id = cleanId(raw);
+      if (!id) { skipped++; continue; }
+      lines++;
       let s = 0;
       r.forEach((c, j) => { if (j !== idCol) { const x = number(c); if (x !== null) s += x; } });
+      if (totals.has(id)) repeated++;
       totals.set(id, (totals.get(id) || 0) + s);
     }
-    return [totals, { rows: rows.length - h - 1, skipped, articles: totals.size, header_row: h + 1 }];
+    return [totals, { lines, skipped, articles: totals.size, repeated_ids: repeated }];
   }
 
   function loadCataligent(rows) {
     const h = findHeader(rows, ['Article ID']);
-    const cols = mapColumns(rows[h].map(text), CAT_FIELDS);
-    if (!('Article ID' in cols)) throw new Error('Cataligent: no se encontró la columna "Article ID".');
-    const byId = new Map(); let dups = 0;
+    if (h < 0) throw new Error('Cataligent file: required column "Article ID" not found. Nothing was processed.');
+    const headers = rows[h].map(text);
+    const cols = mapFields(headers, CAT_FIELDS, 'Cataligent');
+    const n = headers.map(norm);
+    let copyDue = -1;
+    for (const a of CAT_COPY_DUE) { copyDue = n.indexOf(norm(a)); if (copyDue >= 0) break; }
+    const used = new Set([...Object.values(cols), copyDue]);
+    // Remaining Cataligent columns, in their original order (blank headers skipped, names made unique).
+    const extra = [], seen = new Set(COLUMNS);
+    headers.forEach((hd, i) => {
+      const name = hd.replace(/\s+/g, ' ').trim();
+      if (used.has(i) || !name) return;
+      let nm = seen.has(name) ? 'CAT - ' + name : name, k = 2;
+      while (seen.has(nm)) nm = `CAT - ${name} (${k++})`;
+      seen.add(nm); extra.push([nm, i]);
+    });
+    const byId = new Map(); let multi = 0; const multiIds = new Set();
     for (const r of rows.slice(h + 1)) {
       const id = cleanId(r[cols['Article ID']]);
       if (!id) continue;
-      if (byId.has(id)) { dups++; continue; }
-      const o = {}; for (const f of Object.keys(CAT_FIELDS)) o[f] = f in cols ? r[cols[f]] ?? null : null;
-      byId.set(id, o);
+      const rec = {
+        rid: isoOrNull(r[cols['RID']]), ridRaw: has(r[cols['RID']]),
+        imgDue: isoOrNull(r[cols['Image Due Date']]),
+        imgLaunch: isoOrNull(r[cols['Image Launch Date']]),
+        copyDue: copyDue >= 0 ? isoOrNull(r[copyDue]) : null,
+        loc: text(r[cols['Production Location']]), receipt: text(r[cols['Product Receipt Status']]),
+        usCopy: text(r[cols['US Copy Availability']]),
+        extra: extra.map(([, i]) => { const v = r[i]; return v instanceof Date ? iso(v) : (v === null || v === undefined ? '' : v); }),
+      };
+      const prev = byId.get(id);
+      if (prev) {
+        multi++; multiIds.add(id);
+        if ((rec.rid || '') > (prev.rid || '')) byId.set(id, rec); // keep the order with the most recent RID
+      } else byId.set(id, rec);
     }
-    return [byId, { rows: rows.length - h - 1, articles: byId.size, duplicates_ignored: dups, has_copy_due: 'Copy Due Date' in cols,
-      header_row: h + 1, missing: Object.keys(CAT_FIELDS).filter(f => !(f in cols)) }];
+    const dateExtra = extra.map(([, i]) => rows.slice(h + 1, h + 400).some(r => r[i] instanceof Date));
+    return [byId, {
+      rows: rows.length - h - 1, articles: byId.size, ids_with_multiple_orders: multiIds.size, extra_orders: multi,
+      has_copy_due: copyDue >= 0, extra: extra.map(e => e[0]), extra_dates: dateExtra,
+    }];
   }
 
-  function dueStatus(due, online, today) {
-    if (!due) return 'No Image Due Date';
-    if (today > due) return 'Overdue';
-    if (online && days(online, due) < 7) return 'Risk Due Date';
-    return 'On Time';
-  }
-
-  function evaluate(p, invTotal, c, hasCopyDue, today) {
-    const o = {};
-    if (invTotal === undefined || invTotal <= 0) {
-      o['Inventory'] = NB;
-      ['PIM Image', 'PIM Copy', 'NOVA Image', 'Order in Cataligent', 'RID', 'Image Due Date', 'Image Launch Date', 'Production Location',
-        'Product Receipt Status', 'US Copy Availability', 'US Copy Due Date', 'Image Due Date Status', 'Copy Due Date Status',
-        'Change RID', 'Image Status', 'Copy Status'].forEach(f => { o[f] = NB; });
-      return o;
-    }
-    o['Inventory'] = 'Yes';
-    o['PIM Image'] = text(p['Primary Product Image']) ? 'Yes' : 'No';
-    o['PIM Copy'] = text(p['B2C Copy Short']) ? 'Yes' : 'No';
-    o['NOVA Image'] = text(p['NOVA Image Completed Image']).toLowerCase() === 'yes' ? 'Yes' : 'No';
-    if (!c) {
-      o['Order in Cataligent'] = ORDER;
-      ['RID', 'Image Due Date', 'Image Launch Date', 'Production Location', 'Product Receipt Status', 'US Copy Availability',
-        'US Copy Due Date', 'Image Due Date Status', 'Copy Due Date Status', 'Change RID', 'Image Status', 'Copy Status'].forEach(f => { o[f] = ORDER; });
-      return o;
-    }
-    o['Order in Cataligent'] = 'Yes';
-    o['RID'] = showDate(c['RID']) || 'No Data';
-    o['Image Due Date'] = showDate(c['Image Due Date']) || 'No Image Due Date';
-    o['Image Launch Date'] = showDate(c['Image Launch Date']) || 'No Data';
-    o['Production Location'] = text(c['Production Location']) || 'No Data';
-    o['Product Receipt Status'] = text(c['Product Receipt Status']) || 'No Data';
-    o['US Copy Availability'] = text(c['US Copy Availability']) || 'No Data';
-    const copyRaw = hasCopyDue ? c['Copy Due Date'] : c['Image Due Date'];
-    o['US Copy Due Date'] = showDate(copyRaw) || 'No Copy Due Date';
-    const online = parseDate(p['Online From']);
-    o['Image Due Date Status'] = dueStatus(parseDate(c['Image Due Date']), online, today);
-    o['Copy Due Date Status'] = dueStatus(parseDate(copyRaw), online, today);
-    const rid = parseDate(c['RID']);
-    if (rid && online) o['Change RID'] = rid.getTime() === online.getTime() ? 'False' : 'True';
-    else o['Change RID'] = text(c['RID']) && text(c['RID']) === text(p['Online From']) ? 'False' : 'True';
-    if (o['PIM Image'] === 'Yes' || o['NOVA Image'] === 'Yes') o['Image Status'] = 'Available';
-    else { const s = o['Image Due Date Status']; o['Image Status'] = s === 'No Image Due Date' ? 'To Flag Studio' : s; }
-    if (o['PIM Copy'] === 'Yes') o['Copy Status'] = 'Available';
-    else { const s = o['Copy Due Date Status']; o['Copy Status'] = s === 'No Image Due Date' ? 'To Flag Studio' : s; }
-    return o;
-  }
-
-  /** sources: {ssr:{name,sheet,rows}, cat:..., inv:...}; refDate 'YYYY-MM-DD' */
-  function consolidate(sources, refDate, withExport = false) {
-    const today = parseDate(refDate);
+  /* ------------------------------------------------------------ phase 1: prepare */
+  /** sources: {ssr, cat, inv} each {name, rows}. prevSnap: {id: [preview, online]} from the previous load, or null. */
+  function prepare(sources, prevSnap) {
     const [inv, invInfo] = loadInventory(sources.inv.rows);
     const [cat, catInfo] = loadCataligent(sources.cat.rows);
     const rows = sources.ssr.rows;
-    const h = findHeader(rows, ['<ID>', 'ID']);
+    let h = findHeader(rows, ['<ID>', 'ID']);
+    if (h < 0) h = 0;
     const headers = rows[h].map(text);
-    const cols = mapColumns(headers, SSR_FIELDS);
-    for (const f of ['ID', 'Online From']) if (!(f in cols)) throw new Error(`SSR: no se encontró la columna "${f}".`);
-    const ctx = mapColumns(headers, CONTEXT);
-    const used = new Set(Object.values(cols));
-    const gridCols = [...FINAL, ...EXTRA, ...Object.keys(ctx)];
-    const grid = [], exp = [];
-    let bad = 0;
+    const cols = mapFields(headers, SSR_FIELDS, 'SSR');
+    const nova = headers.map((x, i) => [x, i]).filter(([x]) => isNova(x)).map(([, i]) => i);
+    if (!nova.length) throw new Error('SSR file: required column "NOVA" (NOVA - Asset Count or Nova - Image Completed) not found. Nothing was processed.');
+
+    const recs = [], seen = new Set(), dupIds = new Set(), snap = {};
+    let badOnline = 0;
     for (const r of rows.slice(h + 1)) {
-      if (!r.some(x => text(x))) continue;
-      const p = {}; for (const [f, i] of Object.entries(cols)) p[f] = r[i] ?? null;
-      const id = cleanId(p['ID']);
-      const invTotal = inv.get(id);
-      const o = evaluate(p, invTotal, cat.get(id), catInfo.has_copy_due, today);
-      const online = parseDate(p['Online From']);
-      if (!online) bad++;
-      const rec = {
-        'ID': text(p['ID']), 'Holiday Category': text(p['Holiday Category']), 'Campaign': text(p['Campaign']),
-        'B2C Product Name': text(p['B2C Product Name']), 'Sport': text(p['Sport']), 'Activity': text(p['Activity']), 'Label': text(p['Label']),
-        'Month': online ? MONTHS[online.getUTCMonth()] : 'No Date', 'Year': online ? String(online.getUTCFullYear()) : 'No Date',
-        'Preview From': showDate(p['Preview From']), 'Online From': showDate(p['Online From']), 'Online To': showDate(p['Online To']),
-        'Inventory Total': invTotal === undefined ? 'Not Found' : invTotal, ...o,
-      };
-      for (const [k, i] of Object.entries(ctx)) rec[k] = text(r[i]);
-      grid.push(gridCols.map(c => rec[c] ?? ''));
-      if (withExport) {
-        const out = [...FINAL, ...EXTRA].map(c => {
-          const v = rec[c] ?? '';
-          if (DATE_COLS.has(c) && v) return parseDate(v) || v;
-          if (c === 'Year' && /^\d+$/.test(v)) return +v;
-          return v;
-        });
-        headers.forEach((_, i) => { if (!used.has(i)) out.push(r[i] ?? null); });
-        exp.push(out);
+      if (!r || !r.some(x => has(x))) continue;
+      const id = cleanId(r[cols['ID']]);
+      if (!id) continue;
+      if (seen.has(id)) { dupIds.add(id); continue; }
+      seen.add(id);
+      const preview = isoOrNull(r[cols['Preview From']]), online = isoOrNull(r[cols['Online From']]);
+      if (!online) badOnline++;
+      snap[id] = [preview || '', online || ''];
+      let changed = 'First Load', detail = 'First Load';
+      if (prevSnap) {
+        const p = prevSnap[id];
+        if (!p) { changed = 'New Article'; detail = 'Not in previous load'; }
+        else {
+          const parts = [];
+          if (p[0] !== (preview || '')) parts.push(`Preview From: ${p[0] || '(blank)'} → ${preview || '(blank)'}`);
+          if (p[1] !== (online || '')) parts.push(`Online From: ${p[1] || '(blank)'} → ${online || '(blank)'}`);
+          changed = parts.length ? 'Yes' : 'No';
+          detail = parts.length ? parts.join('; ') : 'No Change';
+        }
       }
+      const invTotal = inv.has(id) ? inv.get(id) : null;
+      recs.push({
+        id: text(r[cols['ID']]).trim(), key: id,
+        campaign: text(r[cols['Campaign']]), name: text(r[cols['B2C Product Name']]), sport: text(r[cols['Sport']]),
+        activity: text(r[cols['Activity']]), label: text(r[cols['Label']]),
+        preview, online, onlineTo: isoOrNull(r[cols['Online To']]),
+        pimImage: has(r[cols['PIM Image']]), pimCopy: has(r[cols['PIM Copy']]),
+        nova: nova.some(i => { const v = r[i]; if (typeof v === 'number') return v > 0; const s = text(v); return /^yes$/i.test(s) || (number(s) ?? 0) > 0; }),
+        invTotal, cat: cat.get(id) || null, changed, detail,
+      });
     }
     const meta = {
-      processed_at: new Date().toISOString(), reference_date: refDate,
-      files: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, { name: v.name, sheet: v.sheet }])),
-      ssr: { rows: grid.length, header_row: h + 1, columns: headers.length, invalid_online_from: bad,
-        missing_fields: Object.keys(SSR_FIELDS).filter(f => !(f in cols)) },
-      cataligent: catInfo, inventory: invInfo,
+      loaded_at: new Date().toISOString(),
+      files: { ssr: sources.ssr.name, cat: sources.cat.name, inv: sources.inv.name },
+      ssr: { articles: recs.length, duplicate_ids: dupIds.size, duplicate_examples: [...dupIds].slice(0, 15), invalid_online_from: badOnline },
+      cataligent: catInfo, inventory: invInfo, compared_with_previous: !!prevSnap,
+      launch_changes: recs.filter(r => r.changed === 'Yes').length,
     };
-    const result = { meta, columns: gridCols, rows: grid };
-    if (withExport) result.export = { headers: [...FINAL, ...EXTRA, ...headers.filter((_, i) => !used.has(i))], rows: exp };
-    return result;
+    return { meta, recs, snap };
   }
 
-  /** files: [{name, buf}] → sources */
+  /* ------------------------------------------------------------ phase 2: evaluate with TODAY */
+  function dueStatus(due, launch, today, noLabel) {
+    if (!due) return noLabel;
+    if (today > due) return 'Overdue';
+    if (launch && dayDiff(launch, due) < 7) return 'Risk Due Date';
+    return 'On Time';
+  }
+
+  /** Evaluates one prepared record. today: 'YYYY-MM-DD'. Returns an object keyed by column name. */
+  function evalRec(p, today, threshold, catExtra, hasCopyDue) {
+    const o = {};
+    o['ID'] = p.id; o['Campaign'] = p.campaign; o['B2C Product Name'] = p.name; o['Sport'] = p.sport;
+    o['Activity'] = p.activity; o['Label'] = p.label;
+    o['Month'] = p.online ? MONTHS[+p.online.slice(5, 7) - 1] : 'No Date';
+    o['Year'] = p.online ? p.online.slice(0, 4) : 'No Date';
+    o['Preview From'] = p.preview || ''; o['Online From'] = p.online || ''; o['Online To'] = p.onlineTo || '';
+    // 5.7.1 Launch Date
+    const launch = p.preview || p.online;
+    o['Launch Date'] = launch || 'No Launch Date';
+    o['Launch Source'] = p.preview ? 'Preview' : p.online ? 'Online' : 'No Date';
+    const dtl = launch ? dayDiff(launch, today) : null;
+    o['Days to Launch'] = dtl === null ? 'No Launch Date' : dtl;
+    o['Launch Date Changed'] = p.changed; o['Launch Date Change Detail'] = p.detail;
+    o['Inventory Total'] = p.invTotal === null ? 'Not Found' : p.invTotal;
+
+    // 4 / 5.1 Inventory — absolute priority
+    if (p.invTotal === null || p.invTotal <= 0) {
+      o['Inventory'] = NB;
+      for (const c of ['PIM Image', 'PIM Copy', 'NOVA Image', 'Order in Cataligent', 'RID', 'Image Due Date', 'Image Launch Date',
+        'Production Location', 'Product Receipt Status', 'US Copy Availability', 'US Copy Due Date', 'Image Due Date Status',
+        'Copy Due Date Status', 'Change RID', 'Image Status', 'Copy Status']) o[c] = NB;
+      o['Action Needed'] = ACTIONS.NB;
+      return [o, catExtra.map(() => NB)];
+    }
+    o['Inventory'] = 'Yes';
+    o['PIM Image'] = p.pimImage ? 'Yes' : 'No';                // 5.2
+    o['PIM Copy'] = p.pimCopy ? 'Yes' : 'No';                  // 5.3
+    o['NOVA Image'] = p.nova ? 'Yes' : 'No';                   // 5.4
+    const hasImage = p.pimImage || p.nova, hasCopy = p.pimCopy;
+    const c = p.cat;
+    let extra;
+    if (!c) {                                                  // 5.5 not in Cataligent
+      o['Order in Cataligent'] = ORDER;
+      for (const k of ['RID', 'Image Due Date', 'Image Launch Date', 'Production Location', 'Product Receipt Status',
+        'US Copy Availability', 'US Copy Due Date', 'Image Due Date Status', 'Copy Due Date Status', 'Change RID',
+        'Image Status', 'Copy Status']) o[k] = ORDER;
+      extra = catExtra.map(() => ORDER);
+    } else {
+      o['Order in Cataligent'] = 'Yes';
+      o['RID'] = c.rid || 'No RID';
+      o['Image Due Date'] = c.imgDue || 'No Image Due Date';
+      o['Image Launch Date'] = c.imgLaunch || NO_DATA;
+      o['Production Location'] = c.loc || NO_DATA;
+      o['Product Receipt Status'] = c.receipt || NO_DATA;
+      o['US Copy Availability'] = c.usCopy || NO_DATA;
+      const copyDue = hasCopyDue ? c.copyDue : c.imgDue;
+      o['US Copy Due Date'] = copyDue || 'No Copy Due Date';
+      o['Image Due Date Status'] = dueStatus(c.imgDue, launch, today, 'No Image Due Date');   // 5.8
+      o['Copy Due Date Status'] = dueStatus(copyDue, launch, today, 'No Copy Due Date');       // 5.9
+      o['Change RID'] = c.rid && p.online && c.rid === p.online ? 'False' : 'True';            // 5.6
+      // 5.10 Image Status
+      if (hasImage) o['Image Status'] = 'Available';
+      else if (!c.imgDue) o['Image Status'] = 'Flag to Studio';
+      else o['Image Status'] = o['Image Due Date Status'];
+      // 5.11 Copy Status
+      if (hasCopy) o['Copy Status'] = 'Available';
+      else if (!copyDue) o['Copy Status'] = 'Flag to Studio';
+      else o['Copy Status'] = o['Copy Due Date Status'];
+      extra = c.extra.map(v => (v === '' || v === null || v === undefined) ? '' : v);
+    }
+
+    // 6 Action Needed — first match wins
+    const img = o['Image Status'], cp = o['Copy Status'];
+    let a;
+    if (hasImage && hasCopy) a = ACTIONS.AVAILABLE;
+    else if (!c) a = !hasImage && !hasCopy ? ACTIONS.ORDER_BOTH : !hasImage ? ACTIONS.ORDER_IMG : ACTIONS.ORDER_COPY;
+    else if (img === 'Overdue' && cp === 'Overdue') a = ACTIONS.OD_BOTH;
+    else if (img === 'Overdue') a = ACTIONS.OD_IMG;
+    else if (cp === 'Overdue') a = ACTIONS.OD_COPY;
+    else if (dtl !== null && dtl <= threshold && (img !== 'Available' || cp !== 'Available')) {
+      const what = img !== 'Available' && cp !== 'Available' ? 'Image & Copy' : img !== 'Available' ? 'Image' : 'Copy';
+      a = `Launch Imminent - ${what} Missing${dtl < 0 ? ' (Launched)' : ''}`;
+    } else if (img === 'Flag to Studio' || cp === 'Flag to Studio') {
+      a = ACTIONS.FLAG + (img === 'Flag to Studio' && cp === 'Flag to Studio' ? 'Image & Copy' : img === 'Flag to Studio' ? 'Image' : 'Copy');
+    } else if (img === 'Risk Due Date' || cp === 'Risk Due Date') a = ACTIONS.RISK;
+    else if (o['Change RID'] === 'True') a = ACTIONS.RID;
+    else a = ACTIONS.TRACK;
+    o['Action Needed'] = a;
+    return [o, extra];
+  }
+
+  /** prepared: {meta, recs}. Returns {columns, rows, dateCols} with rows as arrays (dates as ISO strings). */
+  function evaluate(prepared, today, threshold = 10) {
+    const ci = prepared.meta.cataligent;
+    const columns = [...COLUMNS, ...ci.extra];
+    const rows = prepared.recs.map(p => {
+      const [o, extra] = evalRec(p, today, threshold, ci.extra, ci.has_copy_due);
+      return [...COLUMNS.map(k => o[k]), ...extra];
+    });
+    const dateCols = new Set([...DATE_COLS, ...ci.extra.filter((_, i) => ci.extra_dates[i])]);
+    return { columns, rows, dateCols };
+  }
+
+  /* ------------------------------------------------------------ file identification */
   async function readSources(files) {
     const sources = {};
     for (const f of files) {
-      const { sheet, rows } = await XLSX.read(f.buf);
-      const kind = detectKind(rows, f.name);
-      if (!kind) throw new Error(`No se pudo identificar "${f.name}" (¿SSR, Cataligent o Inventory?).`);
-      if (sources[kind]) throw new Error(`Hay dos archivos del mismo tipo: "${sources[kind].name}" y "${f.name}".`);
-      sources[kind] = { name: f.name, sheet, rows };
+      let parsed;
+      try { parsed = await XLSX.read(f.buf); } catch (e) { throw new Error(`"${f.name}" could not be read as an Excel file (${e.message}).`); }
+      const kind = detectKind(parsed.rows);
+      if (!kind) throw new Error(`"${f.name}" could not be identified as SSR, Cataligent or Inventory (no known header found).`);
+      if (sources[kind]) throw new Error(`Two files look like the same type: "${sources[kind].name}" and "${f.name}".`);
+      sources[kind] = { name: f.name, rows: parsed.rows };
     }
     const label = { ssr: 'SSR (PIM)', cat: 'Cataligent', inv: 'Inventory' };
     const missing = ['ssr', 'cat', 'inv'].filter(k => !sources[k]);
-    if (missing.length) throw new Error('Falta: ' + missing.map(m => label[m]).join(', ') + '.');
+    if (missing.length) throw new Error('Missing file: ' + missing.map(m => label[m]).join(', ') + '.');
     return sources;
   }
 
-  return { consolidate, readSources, parseDate, DATE_COLS, FINAL, EXTRA, MONTHS, iso };
+  /* ------------------------------------------------------------ rules (shown in the app and the Excel) */
+  const RULES = [
+    ['4. Absolute priority: Not Bought', ['Condition', 'Result'], [
+      ['Inventory = Not Bought', 'Every new column shows Not Bought (PIM Image, PIM Copy, NOVA Image, Order in Cataligent, RID, Image Due Date, Image Launch Date, Production Location, Product Receipt Status, US Copy Availability, US Copy Due Date, Image/Copy Due Date Status, Change RID, Image Status, Copy Status and every imported Cataligent column). No other rule runs. Launch Date columns still show their PIM dates.'],
+    ]],
+    ['5.1 Inventory', ['Condition', 'Value'], [
+      ['Not found in Inventory', 'Not Bought'], ['Inventory Total = 0', 'Not Bought'], ['Inventory Total > 0', 'Yes'],
+    ]],
+    ['5.2 PIM Image (DAD Primary Product Image)', ['Condition', 'Value'], [['Has a value', 'Yes'], ['Empty', 'No']]],
+    ['5.3 PIM Copy (B2C Copy Short)', ['Condition', 'Value'], [['Has a value', 'Yes'], ['Empty', 'No']]],
+    ['5.4 NOVA Image (NOVA asset count / image completed)', ['Condition', 'Value'], [['Yes, or a number > 0', 'Yes'], ['Empty or any other value', 'No']]],
+    ['5.5 Order in Cataligent', ['Condition', 'Value'], [
+      ['Article exists in Cataligent', 'Yes'], ['Article not in Cataligent', 'Order (and every Cataligent column shows Order)'],
+    ]],
+    ['5.6 Change RID', ['Condition (in order)', 'Value'], [
+      ['Inventory = Not Bought', 'Not Bought'], ['Not in Cataligent', 'Order'], ['RID = Online From', 'False'], ['RID ≠ Online From (or RID empty)', 'True'],
+    ]],
+    ['5.7 Launch Date', ['Condition', 'Value'], [
+      ['TODAY', 'System date on the day the app is opened. Every date rule is recalculated on each open.'],
+      ['Preview From has a valid date', 'Launch Date = Preview From, Launch Source = Preview'],
+      ['Preview From empty or invalid', 'Launch Date = Online From, Launch Source = Online'],
+      ['Days to Launch', 'Launch Date − TODAY (negative = already launched)'],
+      ['Launch Date Changed', 'Yes if Preview From or Online From changed vs. the previous load (detail in Launch Date Change Detail); No if not; First Load if there is no previous load; New Article if the ID was not in the previous load'],
+    ]],
+    ['5.8 Image Due Date Status', ['#', 'Condition', 'Value'], [
+      ['1', 'Inventory = Not Bought', 'Not Bought'], ['2', 'Not in Cataligent', 'Order'],
+      ['3', 'Image Due Date empty or invalid', 'No Image Due Date'], ['4', 'TODAY > Image Due Date', 'Overdue'],
+      ['5', '(Launch Date − Image Due Date) < 7 days', 'Risk Due Date'], ['6', 'Otherwise', 'On Time'],
+    ]],
+    ['5.9 Copy Due Date Status', ['#', 'Condition', 'Value'], [
+      ['—', 'Same as 5.8 using US Copy Due Date (Image Due Date if Cataligent has no copy due date column)', 'Not Bought / Order / No Copy Due Date / Overdue / Risk Due Date / On Time'],
+    ]],
+    ['5.10 Image Status', ['#', 'Condition', 'Value'], [
+      ['1', 'Inventory = Not Bought', 'Not Bought'], ['2', 'Order in Cataligent = Order', 'Order'], ['3', 'PIM Image = Yes', 'Available'],
+      ['4', 'PIM Image = No and NOVA Image = Yes', 'Available'], ['5', 'Image Due Date empty', 'Flag to Studio'],
+      ['6', 'TODAY > Image Due Date', 'Overdue'], ['7', '(Launch Date − Image Due Date) < 7 days', 'Risk Due Date'], ['8', 'Otherwise', 'On Time'],
+    ]],
+    ['5.11 Copy Status', ['#', 'Condition', 'Value'], [
+      ['1', 'Inventory = Not Bought', 'Not Bought'], ['2', 'Order in Cataligent = Order', 'Order'], ['3', 'PIM Copy = Yes', 'Available'],
+      ['4', 'Copy Due Date empty', 'Flag to Studio'], ['5', 'TODAY > Copy Due Date', 'Overdue'],
+      ['6', '(Launch Date − Copy Due Date) < 7 days', 'Risk Due Date'], ['7', 'Otherwise', 'On Time'],
+    ]],
+    ['6. Action Needed (first match wins)', ['#', 'Condition', 'Action Needed', 'Report to'], [
+      ['1', 'Inventory = Not Bought', 'No Action Needed - Not Bought', '—'],
+      ['2', 'Has image (PIM or NOVA) and has copy (PIM)', 'No Action Needed - Asset Available', '—'],
+      ['3', 'Not in Cataligent, image and copy missing', 'Action Needed - Order Image & Copy', 'Cataligent order owner'],
+      ['4', 'Not in Cataligent, only image missing', 'Action Needed - Order Image', 'Cataligent order owner'],
+      ['5', 'Not in Cataligent, only copy missing', 'Action Needed - Order Copy', 'Cataligent order owner'],
+      ['6', 'Image Status = Overdue and Copy Status = Overdue', 'Image and Copy Overdue', 'Production Location owner'],
+      ['7', 'Image Status = Overdue', 'Image Overdue', 'Production Location owner'],
+      ['8', 'Copy Status = Overdue', 'Copy Overdue', 'Production Location owner'],
+      ['9', 'Days to Launch ≤ threshold (default 10) and Image or Copy Status ≠ Available. Escalates even if already reported. "(Launched)" when Days to Launch < 0', 'Launch Imminent - Image / Copy / Image & Copy Missing', 'Production Location owner'],
+      ['10', 'Image or Copy Status = Flag to Studio', 'Flag to Studio - Image / Copy / Image & Copy', 'Production Location owner'],
+      ['11', 'Image or Copy Status = Risk Due Date', 'At Risk - Due Date Too Close to Launch', 'Production Location owner'],
+      ['12', 'Change RID = True', 'Update RID', 'RID owner'],
+      ['13', 'Otherwise', 'No Action Needed - On Track', '—'],
+    ]],
+  ];
+
+  return { prepare, evaluate, readSources, parseDate, iso, COLUMNS, GROUPS, DATE_COLS, NUM_COLS, MONTHS, ACTION_ORDER, RULES, reportTo };
 })();

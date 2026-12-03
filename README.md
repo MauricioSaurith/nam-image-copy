@@ -1,26 +1,35 @@
-# NAM · Image & Copy
+# NAM Image & Copy Report
 
-Consolida tres reportes (SSR/PIM, Cataligent e Inventory) en una hoja tipo Excel con filtros y un dashboard de estado de imagen y copy.
+Crosses SSR (PIM), Cataligent and Inventory by Article ID and gives each article one **Action Needed**.
 
-**Todo ocurre en el navegador.** Los archivos que subes no se envían a ningún servidor: se procesan en tu equipo y se guardan en el almacenamiento local del navegador (IndexedDB) para que la hoja y el dashboard sigan ahí la próxima vez.
+## Open it
+Double-click `Open NAM Report.command` in the project folder. It serves this folder on `http://localhost:8766`, always the same address, so the browser finds the stored report again.
 
-## Uso
+## Data and privacy
+- Files are read in the browser and never sent to a server.
+- The crossed data is kept in this browser's local storage (IndexedDB) for `localhost:8766`.
+- Remove it with **⋯ → Delete all data stored in this browser**.
 
-1. Abre la página y pulsa **Ver demo con datos simulados**, o **⤒ Subir 3 archivos** con tus descargas.
-2. **Hoja**: filtros por columna (▾), orden, búsqueda, accesos rápidos (Imagen/Copy por flaggear, Falta orden, Change RID), marcas ⚑ y **Exportar vista** a Excel.
-3. **Dashboard**: indicadores, estado de imagen y copy por categoría, lanzamientos por mes, Production Location, próximos lanzamientos con pendientes y distribuciones. Todo es clicable.
-4. **Referencia + ↻ Recalcular**: cambia la fecha usada para Overdue / Risk Due Date (por defecto, hoy).
-5. **⤓ Consolidado completo**: Excel con todas las filas, columnas en orden final y todas las columnas originales del SSR.
-6. Menú **⋯**: exportar/importar marcas y borrar todos los datos del navegador.
+## Daily use
+1. **Upload files**: select the three `.xlsx` files. They are identified by their columns, so file names and column order do not matter. If a required column is missing, the app names the file and column and processes nothing.
+2. **Reopening without uploading**: every date rule is recalculated with today's system date. This covers Days to Launch, Overdue, Risk Due Date and Launch Imminent. The header shows the *Report date* (today) and *Data loaded* (when the files were uploaded).
+3. **Launch Date Changed**: each upload is compared with the previous one. The Old → New detail is in the tooltip and in the *Launch Date Change Detail* column.
+4. **Report tab**:
+   - Filters for Month, Year, Campaign, Sport, Label, Action Needed, Image Status, Copy Status and Production Location, plus a ▾ filter on every column.
+   - Quick action presets.
+   - Search box.
+   - Launch Imminent threshold (default 10 days).
+5. **Selection**:
+   - Row checkboxes and **Select all filtered**, which covers every filtered row, not only the visible ones.
+   - **Copy IDs** copies one ID per line with no header.
+6. **Download Excel**: choose filtered rows or all rows. The file has three sheets:
+   - **Report**: colored group header, frozen panes, autofilter, real dates and status colors.
+   - **Info**: report date, files used, totals and counts by Action Needed.
+   - **Rules**: the rules applied.
+7. **Dashboard** and **Rules** tabs.
 
-## Reglas
-
-Orden de evaluación: Inventory → PIM Image → PIM Copy → NOVA Image → Order in Cataligent → columnas de Cataligent → Image Due Date Status → Copy Due Date Status → Change RID → Image Status / Copy Status. `Not Bought` y `Order` tienen prioridad absoluta. Ver `engine.js`.
-
-## Datos de demostración
-
-`demo/` contiene archivos **100 % simulados** (temporada FW26, lanzamientos de enero a julio de 2026) con la misma estructura de columnas que las descargas reales. La demo usa la fecha de referencia fija 2026-03-16. Se regeneran con `python3 tools/make_demo.py <carpeta con plantillas>`.
-
-## Archivos
-
-`index.html`, `styles.css`, `app.js` (interfaz), `engine.js` (reglas), `xlsx.js` (lectura/escritura de Excel sin librerías). Requiere un navegador actual (Chrome, Edge, Safari 16.4+, Firefox 113+).
+## Files
+- `index.html`, `styles.css`, `app.js`: the interface.
+- `engine.js`: all rules (sections 4–6) and the rules text used by the app and the Excel.
+- `xlsx.js`: Excel reader and writer, no libraries.
+- `adidas-logo.png`: copied from the project logo, padding cropped.
