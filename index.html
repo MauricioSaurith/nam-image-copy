@@ -42,7 +42,6 @@
       <input id="search" type="search" placeholder="Search all columns (ID, name, campaign…)" autocomplete="off">
       <div class="presets" id="presets"></div>
       <span class="spacer"></span>
-      <label class="threshold" title="Launch Imminent: Days to Launch at or below this number, with image or copy missing">Launch Imminent ≤ <input type="number" id="threshold" min="0" max="60" value="10"> days</label>
       <button id="btnCols" class="btn small ghost">Columns ▾</button>
     </div>
     <div class="filterbar" id="filterbar"></div>
@@ -73,15 +72,18 @@
     <div id="kpis" class="kpis"></div>
     <div class="dash-grid">
       <article class="card wide">
-        <header><h3>Action Needed</h3><p class="muted">Click a bar to open those articles in the report.</p></header>
-        <div id="chartAction" class="blist big"></div>
+        <header><h3>Image Status and Copy Status</h3><p class="muted">Click a bar to open those articles in the report.</p></header>
+        <div class="two">
+          <div><h4>Image Status</h4><div id="dImg" class="blist"></div></div>
+          <div><h4>Copy Status</h4><div id="dCopy" class="blist"></div></div>
+        </div>
       </article>
       <article class="card wide">
-        <header><h3>Actions by Production Location</h3><p class="muted">Who receives each action. Overdue, Launch Imminent, Flag to Studio and At Risk go to the Production Location owner. Click a number to filter.</p></header>
+        <header><h3>By Production Location</h3><p class="muted">Bought articles with a Cataligent order. Click a number to filter.</p></header>
         <div id="locTable" class="tablewrap"></div>
       </article>
       <article class="card wide">
-        <header><h3>Launches by month</h3><p class="muted">Action Needed by month of Launch Date.</p></header>
+        <header><h3>Launches by month</h3><p class="muted">Month of Online From, colored by <select id="monthBy"><option>Image Status</option><option>Copy Status</option></select></p></header>
         <div class="legend" id="legMonth"></div>
         <div id="chartMonth" class="cols"></div>
       </article>
@@ -93,10 +95,10 @@
         </div>
       </article>
       <article class="card wide">
-        <header><h3>Upcoming launches with missing assets</h3><p class="muted">Launch Date in the next <select id="horizon"><option>14</option><option selected>30</option><option>60</option></select> days, image or copy not available.</p></header>
+        <header><h3>Upcoming launches with missing assets</h3><p class="muted">Online From in the next <select id="horizon"><option>14</option><option selected>30</option><option>60</option></select> days, image or copy not available.</p></header>
         <div id="upcoming" class="tablewrap"></div>
       </article>
-      <article class="card"><header><h3>Launch Date Changed</h3></header><div id="dChanged" class="blist"></div></article>
+      <article class="card"><header><h3>Change RID</h3></header><div id="dRid" class="blist"></div></article>
       <article class="card"><header><h3>Product Receipt Status</h3></header><div id="dReceipt" class="blist"></div></article>
       <article class="card"><header><h3>Source files</h3></header><div id="dSources" class="sources"></div></article>
     </div>
@@ -112,7 +114,7 @@
   <div class="modal-box">
     <h2 id="upTitle">Upload files</h2>
     <p class="muted">Select or drop the three .xlsx files together: <b>SSR</b>, <b>Cataligent</b> and <b>Inventory</b>. Each file is identified by its columns, so names and column order do not matter.</p>
-    <p class="muted small">Processed in this browser only. Preview From / Online From are compared with the previous load to fill Launch Date Changed.</p>
+    <p class="muted small">Processed in this browser only. A new upload replaces the previous data.</p>
     <label id="drop" class="drop">
       <input id="fileInput" type="file" accept=".xlsx" multiple hidden>
       <span>Drop the 3 files here or <u>click to choose them</u></span>

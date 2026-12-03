@@ -5,53 +5,50 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => typeof n === 'number' ? n.toLocaleString('en-US') : n;
 const pct = (a, b) => b ? Math.round(a * 100 / b) + '%' : '—';
-const { COLUMNS, GROUPS, MONTHS, ACTION_ORDER } = ENGINE;
+const { COLUMNS, GROUPS, MONTHS } = ENGINE;
 
 /* ------------------------------------------------ status colors (shared with the Excel) */
 const GROUP_STYLE = {
   ok: { fill: 'D9EAD3', color: '1E4620', css: 'ok' }, av: { fill: 'D9EAD3', color: '1E4620', css: 'av' },
   nb: { fill: 'E7E6E6', color: '595959', css: 'nb' }, od: { fill: 'F4CCCC', color: '8A1C1C', css: 'od' },
-  im: { fill: 'C00000', color: 'FFFFFF', css: 'im', bold: true }, fl: { fill: 'FCE5CD', color: '7A3E00', css: 'fl' },
-  rk: { fill: 'FCE5CD', color: '7A3E00', css: 'rk' }, rd: { fill: 'FCE5CD', color: '7A3E00', css: 'rd' },
-  or: { fill: 'FFF2CC', color: '6B5300', css: 'or' },
+  fl: { fill: 'FCE5CD', color: '7A3E00', css: 'fl' }, rk: { fill: 'FCE5CD', color: '7A3E00', css: 'rk' },
+  rd: { fill: 'FCE5CD', color: '7A3E00', css: 'rd' }, or: { fill: 'FFF2CC', color: '6B5300', css: 'or' },
 };
-const STATUS_COLS = new Set(['Action Needed', 'Inventory', 'PIM Image', 'NOVA Image', 'PIM Copy', 'Image Status', 'Copy Status',
-  'Order in Cataligent', 'Change RID', 'Image Due Date Status', 'Copy Due Date Status', 'Launch Date Changed']);
+const STATUS_COLS = new Set(['Inventory', 'PIM Image', 'NOVA Image', 'PIM Copy', 'Image Status', 'Copy Status',
+  'Order in Cataligent', 'Change RID', 'Image Due Date Status', 'Copy Due Date Status']);
 /** Color group of a value in a given column, or null. */
 function groupOf(col, v) {
-  if (v === 'Not Bought' || v === 'No Action Needed - Not Bought') return 'nb';
-  if (v === 'Order' || (typeof v === 'string' && v.startsWith('Action Needed - Order'))) return 'or';
-  if (!STATUS_COLS.has(col)) return null;
-  if (typeof v !== 'string') return null;
-  if (v.startsWith('Launch Imminent')) return 'im';
-  if (v.includes('Overdue')) return 'od';
-  if (v.startsWith('Flag to Studio') || v === 'No Image Due Date' || v === 'No Copy Due Date') return 'fl';
-  if (v === 'Risk Due Date' || v.startsWith('At Risk')) return 'rk';
-  if (v === 'Update RID' || (col === 'Change RID' && v === 'True')) return 'rd';
-  if (col === 'Launch Date Changed') return v === 'Yes' ? 'fl' : null;
-  if (v === 'Available' || v === 'No Action Needed - Asset Available') return 'av';
-  if (v === 'On Time' || v === 'No Action Needed - On Track' || v === 'False' || v === 'Yes') return 'ok';
+  if (v === 'Not Bought') return 'nb';
+  if (v === 'Order') return 'or';
+  if (!STATUS_COLS.has(col) || typeof v !== 'string') return null;
+  if (v === 'Overdue') return 'od';
+  if (v === 'Flag to Studio' || v === 'To Flag Studio' || v === 'No Image Due Date') return 'fl';
+  if (v === 'Risk Due Date') return 'rk';
+  if (col === 'Change RID') return v === 'True' ? 'rd' : v === 'False' ? 'ok' : null;
+  if (v === 'Available') return 'av';
+  if (v === 'On Time' || v === 'Yes') return 'ok';
   return null;
 }
 const barColor = g => g ? `var(--${GROUP_STYLE[g].css}-bar)` : 'var(--ne-bar)';
 
-const FILTER_COLS = ['Month', 'Year', 'Campaign', 'Sport', 'Label', 'Action Needed', 'Image Status', 'Copy Status', 'Production Location'];
-const isAction = v => !v.startsWith('No Action Needed');
+const FILTER_COLS = ['Month', 'Year', 'Campaign', 'Sport', 'Label', 'Inventory', 'Order in Cataligent', 'Image Status', 'Copy Status',
+  'Change RID', 'Production Location'];
+const val = (r, c) => r[S.ci[c]];
+const either = (r, a, b = a) => val(r, 'Image Status') === a || val(r, 'Copy Status') === b;
 const PRESETS = [
-  { id: 'act', label: 'Needs action', test: v => isAction(v) },
-  { id: 'od', label: 'Overdue', test: v => v.includes('Overdue') },
-  { id: 'im', label: 'Launch Imminent', test: v => v.startsWith('Launch Imminent') },
-  { id: 'or', label: 'Order', test: v => v.startsWith('Action Needed - Order') },
-  { id: 'fl', label: 'Flag to Studio', test: v => v.startsWith('Flag to Studio') },
-  { id: 'rk', label: 'At Risk', test: v => v.startsWith('At Risk') },
-  { id: 'rd', label: 'Update RID', test: v => v === 'Update RID' },
+  { id: 'or', label: 'Order', test: r => val(r, 'Order in Cataligent') === 'Order' },
+  { id: 'od', label: 'Overdue', test: r => either(r, 'Overdue') },
+  { id: 'fl', label: 'Flag to Studio', test: r => either(r, 'Flag to Studio', 'To Flag Studio') },
+  { id: 'rk', label: 'Risk Due Date', test: r => either(r, 'Risk Due Date') },
+  { id: 'rd', label: 'Change RID = True', test: r => val(r, 'Change RID') === 'True' },
+  { id: 'nb', label: 'Hide Not Bought', test: r => val(r, 'Inventory') !== 'Not Bought' },
 ];
-const WIDTH = { 'ID': 96, 'Action Needed': 270, 'B2C Product Name': 220, 'Campaign': 170, 'Month': 96, 'Year': 64,
-  'Days to Launch': 96, 'Launch Source': 100, 'Inventory Total': 110, 'Production Location': 150, 'Launch Date Change Detail': 260 };
+const WIDTH = { 'ID': 96, 'B2C Product Name': 220, 'Campaign': 170, 'Holiday Category': 130, 'Month': 96, 'Year': 64,
+  'Inventory Total': 110, 'Production Location': 150, 'Image Due Date Status': 160, 'Copy Due Date Status': 160 };
 const colW = c => S.widths[c] || WIDTH[c] || (STATUS_COLS.has(c) ? 140 : 118);
 
 const S = {
-  prepared: null, cols: [], rows: [], ci: {}, dateCols: new Set(), today: '', threshold: 10,
+  prepared: null, cols: [], rows: [], ci: {}, dateCols: new Set(), today: '',
   visible: [], filters: {}, search: '', sort: null, preset: null, view: [], widths: {}, sel: new Set(), dim: 'Sport',
 };
 
@@ -83,15 +80,20 @@ function done() { $('#busy').classList.add('hidden'); }
 async function load() {
   S.prepared = await DB.get('prepared');
   restorePrefs();
+  if (S.prepared && (S.prepared.meta || {}).version !== ENGINE.VERSION) {
+    // Stored with the previous rules: the source files must be processed again.
+    S.prepared = null; await DB.clear();
+    toast('The rules changed: upload the three files again.', true);
+  }
   evaluateNow();
 }
 
-/** Re-runs every rule with today's date. Called on open, after an upload, at midnight and when the threshold changes. */
+/** Re-runs every rule with today's date. Called on open, after an upload and at midnight. */
 function evaluateNow() {
   S.today = todayISO();
   $('#reportDate').textContent = longDate(S.today);
   if (!S.prepared) { S.rows = []; showEmpty(true); return; }
-  const res = ENGINE.evaluate(S.prepared, S.today, S.threshold);
+  const res = ENGINE.evaluate(S.prepared, S.today);
   S.cols = res.columns; S.rows = res.rows; S.dateCols = res.dateCols;
   S.ci = Object.fromEntries(S.cols.map((c, i) => [c, i]));
   S.visible = S.visible.filter(c => c in S.ci);
@@ -133,14 +135,15 @@ function warningsList(m) {
   if (m.ssr.duplicate_ids) w.push(`SSR: ${fmt(m.ssr.duplicate_ids)} article ID(s) appeared more than once; one row was kept for each (e.g. ${m.ssr.duplicate_examples.slice(0, 5).join(', ')}).`);
   if (m.cataligent.ids_with_multiple_orders) w.push(`Cataligent: ${fmt(m.cataligent.ids_with_multiple_orders)} article(s) had more than one order; the order with the most recent RID was used.`);
   if (m.ssr.invalid_online_from) w.push(`SSR: ${fmt(m.ssr.invalid_online_from)} article(s) have no valid Online From date (Month / Year = "No Date").`);
-  if (!m.cataligent.has_copy_due) w.push('Cataligent has no US Copy Due Date column: Copy Status uses Image Due Date.');
+  if (!m.cataligent.has_copy_due) w.push('Cataligent has no US Copy Due Date column: Copy Due Date Status and Copy Status use Image Due Date.');
+  if (!m.holiday_from) w.push('No "Holiday Category" column was found in the SSR or Cataligent file: the column is empty.');
   return w;
 }
 
 /* ------------------------------------------------ preferences */
 function savePrefs() {
   localStorage.setItem('namReport.prefs', JSON.stringify({ visible: S.visible, filters: S.filters, search: S.search, sort: S.sort,
-    preset: S.preset, widths: S.widths, tab: currentTab(), threshold: S.threshold, dim: S.dim }));
+    preset: S.preset, widths: S.widths, tab: currentTab(), dim: S.dim }));
 }
 function restorePrefs() {
   let p = {};
@@ -148,16 +151,16 @@ function restorePrefs() {
   S.visible = p.visible || COLUMNS.slice();
   S.filters = p.filters || {};
   S.search = p.search || ''; $('#search').value = S.search;
-  S.sort = p.sort || null; S.preset = p.preset || null; S.widths = p.widths || {};
+  S.sort = p.sort || null; S.widths = p.widths || {};
+  S.preset = PRESETS.some(x => x.id === p.preset) ? p.preset : null;
   S.tab = p.tab || 'sheet'; S.dim = p.dim || 'Sport';
-  S.threshold = Number.isFinite(p.threshold) ? p.threshold : 10; $('#threshold').value = S.threshold;
 }
 
 /* ------------------------------------------------ filtering */
 function rowPasses(r, skipCol) {
   if (S.preset && skipCol !== '__preset') {
     const p = PRESETS.find(x => x.id === S.preset);
-    if (p && !p.test(r[1])) return false;
+    if (p && !p.test(r)) return false;
   }
   for (const [c, vals] of Object.entries(S.filters)) {
     if (c === skipCol) continue;
@@ -173,7 +176,6 @@ function rowPasses(r, skipCol) {
 
 function cmpVals(a, b, col) {
   if (col === 'Month') { a = MONTHS.indexOf(a); b = MONTHS.indexOf(b); if (a < 0) a = 99; if (b < 0) b = 99; return a - b; }
-  if (col === 'Action Needed') { const x = ACTION_ORDER.indexOf(a), y = ACTION_ORDER.indexOf(b); if (x >= 0 && y >= 0) return x - y; }
   const na = typeof a === 'number', nb = typeof b === 'number';
   if (na && nb) return a - b;
   if (na) return -1; if (nb) return 1;
@@ -237,7 +239,7 @@ function cellHtml(c, v) {
   const g = groupOf(c, v);
   if (g) return `<span class="pill g-${GROUP_STYLE[g].css}">${esc(v)}</span>`;
   if (typeof v === 'number') return fmt(v);
-  if (['No Data', 'No Date', 'No Launch Date', 'Not Found', 'No RID', 'First Load', 'No Change'].includes(v)) return `<span class="dim">${esc(v)}</span>`;
+  if (['No Date', 'Not Found'].includes(v)) return `<span class="dim">${esc(v)}</span>`;
   return esc(v);
 }
 
@@ -251,15 +253,12 @@ function renderBody(force) {
   lastRange = key;
   const cols = S.visible.map(c => [c, S.ci[c]]);
   const span = cols.length + 1;
-  const ci = S.ci;
   let h = `<tr style="height:${first * rh}px"><td colspan="${span}" style="padding:0;border:0;height:${first * rh}px"></td></tr>`;
   for (let k = first; k < last; k++) {
     const i = S.view[k], r = S.rows[i], on = S.sel.has(r[0]);
     h += `<tr data-i="${i}" class="${on ? 'selected' : ''}"><td class="sel"><input type="checkbox" data-sel="${i}" ${on ? 'checked' : ''} aria-label="Select ${esc(r[0])}"></td>`;
     cols.forEach(([c, j], n) => {
-      let title = r[j];
-      if (c === 'Launch Date Changed') title = r[ci['Launch Date Change Detail']];
-      h += `<td class="${n === 0 && c === 'ID' ? 'stk' : ''}${typeof r[j] === 'number' ? ' num' : ''}" title="${esc(title)}">${cellHtml(c, r[j])}</td>`;
+      h += `<td class="${n === 0 && c === 'ID' ? 'stk' : ''}${typeof r[j] === 'number' ? ' num' : ''}" title="${esc(r[j])}">${cellHtml(c, r[j])}</td>`;
     });
     h += '</tr>';
   }
@@ -384,12 +383,13 @@ function openColMenu(anchor) {
 const HEAD_COLORS = {
   'ARTICLE DETAILS': ['E2B3E0', 'F4D9F2', '000000'], 'LAUNCH DETAILS': ['F4B183', 'FCE4D6', '000000'],
   'MARKET / STOCK': ['4A86E8', 'D9EAD3', 'FFFFFF'], 'IMAGE': ['C27BD6', 'E9D2F0', 'FFFFFF'],
-  'COPY': ['FFF176', 'FFF9C4', '000000'], 'CATALIGENT': ['595959', 'D9D9D9', 'FFFFFF'], 'CATALIGENT DATA': ['A6A6A6', 'EDEDED', '000000'],
+  'COPY': ['FFF176', 'FFF9C4', '000000'], 'CATALIGENT': ['595959', 'D9D9D9', 'FFFFFF'], 'DUE DATE STATUS': ['000000', 'D9D9D9', 'FFFFFF'],
+  'CATALIGENT DATA': ['A6A6A6', 'EDEDED', '000000'],
 };
-const XW = { 'ID': 11, 'Action Needed': 38, 'Campaign': 24, 'B2C Product Name': 32, 'Sport': 14, 'Activity': 14, 'Label': 14, 'Month': 11, 'Year': 7,
-  'Launch Source': 10, 'Days to Launch': 9, 'Launch Date Changed': 11, 'Inventory': 11, 'Inventory Total': 11, 'PIM Image': 10, 'NOVA Image': 10,
-  'PIM Copy': 10, 'Image Status': 15, 'Copy Status': 15, 'Order in Cataligent': 11, 'Production Location': 18, 'Product Receipt Status': 16,
-  'Change RID': 11, 'Image Due Date Status': 17, 'Copy Due Date Status': 17, 'US Copy Availability': 14, 'Launch Date Change Detail': 40 };
+const XW = { 'ID': 11, 'Holiday Category': 16, 'Campaign': 24, 'B2C Product Name': 32, 'Sport': 14, 'Activity': 14, 'Label': 14, 'Month': 11, 'Year': 7,
+  'Inventory': 11, 'Inventory Total': 11, 'PIM Image': 10, 'NOVA Image': 10, 'PIM Copy': 10, 'Image Status': 15, 'Copy Status': 15,
+  'Order in Cataligent': 11, 'Production Location': 18, 'Product Receipt Status': 16, 'Change RID': 11, 'Image Due Date Status': 18,
+  'Copy Due Date Status': 18 };
 
 function cellOut(col, v, dateCol) {
   if (dateCol && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return { v: new Date(v + 'T00:00:00Z'), s: { date: true } };
@@ -426,32 +426,35 @@ async function downloadExcel(scope) {
   } catch (e) { toast('Could not build the Excel file: ' + e.message, true); } finally { done(); }
 }
 
+const EVAL_ORDER = 'Inventory → PIM Image → PIM Copy → NOVA Image → Order in Cataligent → RID and the other Cataligent columns → Image Due Date Status → Copy Due Date Status → Change RID; then Image Status and Copy Status';
+const STATUS_ORDER = ['Overdue', 'Flag to Studio', 'To Flag Studio', 'No Image Due Date', 'Risk Due Date', 'True', 'On Time', 'Available', 'Yes', 'False', 'No', 'Order', 'Not Bought'];
+const statusRank = v => { const k = STATUS_ORDER.indexOf(v); return k < 0 ? 50 : k; };
+const SUMMARY_COLS = ['Inventory', 'Order in Cataligent', 'Image Status', 'Copy Status', 'Image Due Date Status', 'Copy Due Date Status', 'Change RID'];
 function infoSheet(idx, scope) {
   const m = S.prepared.meta, b = { s: { bold: true } }, H = v => ({ v, s: { bold: true, fill: '000000', color: 'FFFFFF' } });
-  const counts = new Map();
-  idx.forEach(i => { const a = S.rows[i][1]; counts.set(a, (counts.get(a) || 0) + 1); });
-  const list = [...counts.entries()].sort((x, y) => cmpVals(x[0], y[0], 'Action Needed'));
   const rows = [
     [{ v: 'NAM Image & Copy Report', s: { bold: true, size: 14 } }],
     [],
     [{ v: 'Report date (TODAY)', ...b }, { v: new Date(S.today + 'T00:00:00Z'), s: { date: true } }],
     [{ v: 'Data loaded', ...b }, new Date(m.loaded_at).toLocaleString('en-US')],
     [{ v: 'SSR file', ...b }, m.files.ssr], [{ v: 'Cataligent file', ...b }, m.files.cat], [{ v: 'Inventory file', ...b }, m.files.inv],
-    [{ v: 'Launch Imminent threshold', ...b }, `${S.threshold} days`],
     [{ v: 'Rows in this file', ...b }, scope === 'view' ? `${idx.length} of ${S.rows.length} (filtered)` : `${idx.length} (all)`],
     [{ v: 'Total articles (unique SSR IDs)', ...b }, S.rows.length],
-    [],
-    [H('Action Needed'), H('Articles'), H('Report to')],
-    ...list.map(([a, c]) => { const g = groupOf('Action Needed', a), st = g && GROUP_STYLE[g]; return [st ? { v: a, s: { fill: st.fill, color: st.color, bold: !!st.bold } } : a, c, ENGINE.reportTo(a)]; }),
-    [{ v: 'Total', ...b }, { v: idx.length, ...b }],
   ];
+  for (const col of SUMMARY_COLS) {
+    const j = S.ci[col], counts = new Map();
+    idx.forEach(i => { const v = S.rows[i][j]; counts.set(v, (counts.get(v) || 0) + 1); });
+    const list = [...counts.entries()].sort((x, y) => statusRank(x[0]) - statusRank(y[0]) || y[1] - x[1]);
+    rows.push([], [H(col), H('Articles')]);
+    list.forEach(([v, c]) => { const g = groupOf(col, v), st = g && GROUP_STYLE[g]; rows.push([st ? { v, s: { fill: st.fill, color: st.color, bold: !!st.bold } } : v, c]); });
+  }
   const w = warningsList(m);
   if (w.length) { rows.push([], [H('Warnings')]); w.forEach(x => rows.push([x])); }
   return { name: 'Info', rows, widths: [38, 48, 28] };
 }
 
 function rulesSheet() {
-  const rows = [[{ v: 'Rules applied (evaluation order: Inventory → PIM Image → PIM Copy → NOVA Image → Order in Cataligent → Cataligent columns → Image Due Date Status → Copy Due Date Status → Change RID → Image Status → Copy Status → Action Needed)', s: { bold: true, wrap: true } }],
+  const rows = [[{ v: `Rules applied (evaluation order: ${EVAL_ORDER})`, s: { bold: true, wrap: true } }],
     [{ v: 'Business priority: Not Bought → Order → date checks → RID check. TODAY = system date when the report is opened.', s: { wrap: true } }]];
   for (const [title, head, body] of ENGINE.RULES) {
     rows.push([], [{ v: title, s: { bold: true, size: 12 } }]);
@@ -480,7 +483,7 @@ function switchTab(t, save = true) {
 }
 
 /* ------------------------------------------------ dashboard */
-const DIMS = ['Sport', 'Label', 'Campaign', 'Activity', 'Production Location', 'Month', 'Launch Source'];
+const DIMS = ['Sport', 'Label', 'Campaign', 'Activity', 'Holiday Category', 'Production Location', 'Month'];
 function dashRows() { return $('#useFilters').checked ? S.view.map(i => S.rows[i]) : S.rows; }
 function goSheet(filters, preset = undefined) {
   if (!$('#useFilters').checked) { S.filters = {}; S.search = ''; $('#search').value = ''; S.preset = null; }
@@ -493,107 +496,95 @@ function goSheet(filters, preset = undefined) {
 
 function renderDash() {
   if (!S.rows.length) return;
-  const rows = dashRows(), c = S.ci;
+  const rows = dashRows();
   $('#dashScope').textContent = $('#useFilters').checked && rows.length !== S.rows.length
     ? `Showing ${fmt(rows.length)} of ${fmt(S.rows.length)} articles (report filters applied)` : `Showing all ${fmt(rows.length)} articles`;
-  const A = r => r[1];
-  const n = f => rows.filter(r => f(A(r))).length;
+  const n = f => rows.filter(f).length;
+  const pre = id => PRESETS.find(p => p.id === id).test;
   const kpis = [
     ['Articles', rows.length, `Report date ${longDate(S.today)}`, null, null],
-    ['Needs action', n(isAction), `${pct(n(isAction), rows.length)} of articles`, 'act', 'im'],
-    ['Overdue', n(v => v.includes('Overdue')), 'Image and/or copy', 'od', 'od'],
-    ['Launch Imminent', n(v => v.startsWith('Launch Imminent')), `≤ ${S.threshold} days, asset missing`, 'im', 'im'],
-    ['Order', n(v => v.startsWith('Action Needed - Order')), 'Create order in Cataligent', 'or', 'or'],
-    ['Flag to Studio', n(v => v.startsWith('Flag to Studio')), 'No due date', 'fl', 'fl'],
-    ['At Risk', n(v => v.startsWith('At Risk')), 'Due date < 7 days before launch', 'rk', 'rk'],
-    ['Update RID', n(v => v === 'Update RID'), 'RID ≠ Online From', 'rd', 'rd'],
+    ['Bought', n(r => val(r, 'Inventory') === 'Yes'), 'Inventory > 0', { filters: { 'Inventory': ['Yes'] } }, 'ok'],
+    ['Not Bought', n(r => val(r, 'Inventory') === 'Not Bought'), 'Not in Inventory or 0', { filters: { 'Inventory': ['Not Bought'] } }, 'nb'],
+    ['Order', n(pre('or')), 'Not in Cataligent', { preset: 'or' }, 'or'],
+    ['Overdue', n(pre('od')), 'Image and/or copy', { preset: 'od' }, 'od'],
+    ['Flag to Studio', n(pre('fl')), 'No due date', { preset: 'fl' }, 'fl'],
+    ['Risk Due Date', n(pre('rk')), 'Due date < 7 days before Online From', { preset: 'rk' }, 'rk'],
+    ['Change RID = True', n(pre('rd')), 'RID ≠ Online From', { preset: 'rd' }, 'rd'],
   ];
   $('#kpis').innerHTML = kpis.map(([l, v, s, , g], k) =>
     `<button class="kpi" data-k="${k}"><div class="lab">${g ? `<span class="dot" style="--c:${barColor(g)}"></span>` : ''}${esc(l)}</div><div class="val">${fmt(v)}</div><div class="sub">${esc(s)}</div></button>`).join('');
-  $('#kpis').onclick = e => { const b = e.target.closest('.kpi'); if (b) { const p = kpis[+b.dataset.k][3]; goSheet({}, p); } };
+  $('#kpis').onclick = e => {
+    const b = e.target.closest('.kpi'); if (!b) return;
+    const a = kpis[+b.dataset.k][3] || {};
+    goSheet(a.filters || {}, a.preset || null);
+  };
 
-  // Action Needed distribution
-  const counts = new Map(); rows.forEach(r => counts.set(A(r), (counts.get(A(r)) || 0) + 1));
-  const list = [...counts.entries()].sort((x, y) => cmpVals(x[0], y[0], 'Action Needed'));
-  const max = Math.max(1, ...list.map(x => x[1]));
-  $('#chartAction').innerHTML = list.map(([k, v]) => {
-    const g = groupOf('Action Needed', k);
-    return `<div class="row" data-v="${esc(k)}" title="${esc(k)}: ${fmt(v)} (${pct(v, rows.length)}) · Report to: ${esc(ENGINE.reportTo(k))}"><div class="lab"><span class="dot" style="--c:${barColor(g)}"></span><span>${esc(k)}</span></div><div><div class="bar" style="width:${v * 100 / max}%;background:${barColor(g)}"></div></div><div class="n">${fmt(v)}</div></div>`;
-  }).join('') || '<p class="muted">No data.</p>';
-  $('#chartAction').onclick = e => { const r = e.target.closest('.row'); if (r) goSheet({ 'Action Needed': [r.dataset.v] }, null); };
-
+  barList('#dImg', rows, 'Image Status'); barList('#dCopy', rows, 'Copy Status');
   locationTable(rows); monthChart(rows); statusByDim(rows); upcoming(rows);
-  barList('#dChanged', rows, 'Launch Date Changed'); barList('#dReceipt', rows, 'Product Receipt Status');
+  barList('#dRid', rows, 'Change RID'); barList('#dReceipt', rows, 'Product Receipt Status');
   sources();
 }
 
+const LOC_CATS = [
+  ['Image Overdue', 'Image Status', 'Overdue', 'od'], ['Copy Overdue', 'Copy Status', 'Overdue', 'od'],
+  ['Image Flag to Studio', 'Image Status', 'Flag to Studio', 'fl'], ['Copy To Flag Studio', 'Copy Status', 'To Flag Studio', 'fl'],
+  ['Image Risk Due Date', 'Image Status', 'Risk Due Date', 'rk'], ['Copy Risk Due Date', 'Copy Status', 'Risk Due Date', 'rk'],
+  ['Change RID = True', 'Change RID', 'True', 'rd'],
+];
 function locationTable(rows) {
-  const c = S.ci, cats = [['Overdue', v => v.includes('Overdue'), 'od'], ['Launch Imminent', v => v.startsWith('Launch Imminent'), 'im'],
-    ['Flag to Studio', v => v.startsWith('Flag to Studio'), 'fl'], ['At Risk', v => v.startsWith('At Risk'), 'rk'], ['Update RID', v => v === 'Update RID', 'rd'],
-    ['On Track / Available', v => v === 'No Action Needed - On Track' || v === 'No Action Needed - Asset Available', 'ok']];
   const m = new Map();
   for (const r of rows) {
-    if (r[c['Order in Cataligent']] !== 'Yes') continue;
-    const loc = r[c['Production Location']];
-    if (!m.has(loc)) m.set(loc, { n: 0, k: cats.map(() => 0) });
+    if (val(r, 'Order in Cataligent') !== 'Yes') continue;
+    const loc = val(r, 'Production Location');
+    if (!m.has(loc)) m.set(loc, { n: 0, k: LOC_CATS.map(() => 0) });
     const o = m.get(loc); o.n++;
-    cats.forEach(([, t], i) => { if (t(r[1])) o.k[i]++; });
+    LOC_CATS.forEach(([, col, v], i) => { if (val(r, col) === v) o.k[i]++; });
   }
   const list = [...m.entries()].sort((a, b) => b[1].n - a[1].n);
-  $('#locTable').innerHTML = list.length ? `<table class="mini"><thead><tr><th>Production Location</th><th class="r">Articles with order</th>${cats.map(([l, , g]) => `<th class="r"><span class="dot" style="--c:${barColor(g)}"></span>${l}</th>`).join('')}</tr></thead><tbody>` +
-    list.map(([l, o]) => `<tr><td class="click" data-l="${esc(l)}"><b>${esc(l)}</b></td><td class="r">${fmt(o.n)}</td>${o.k.map((v, i) => `<td class="r ${v ? 'click' : ''}" data-l="${esc(l)}" data-c="${i}">${v ? fmt(v) : '<span class="dim">0</span>'}</td>`).join('')}</tr>`).join('') +
+  $('#locTable').innerHTML = list.length ? `<table class="mini"><thead><tr><th>Production Location</th><th class="r">Articles with order</th>${LOC_CATS.map(([l, , , g]) => `<th class="r"><span class="dot" style="--c:${barColor(g)}"></span>${l}</th>`).join('')}</tr></thead><tbody>` +
+    list.map(([l, o]) => `<tr><td class="click" data-l="${esc(l)}"><b>${esc(l || '(Blank)')}</b></td><td class="r">${fmt(o.n)}</td>${o.k.map((v, i) => `<td class="r ${v ? 'click' : ''}" data-l="${esc(l)}" data-c="${i}">${v ? fmt(v) : '<span class="dim">0</span>'}</td>`).join('')}</tr>`).join('') +
     '</tbody></table>' : '<p class="muted">No bought articles with a Cataligent order in this selection.</p>';
   $('#locTable').onclick = e => {
     const td = e.target.closest('td[data-l]'); if (!td) return;
-    const f = { 'Production Location': [td.dataset.l] };
-    if (td.dataset.c !== undefined) {
-      const t = cats[+td.dataset.c][1];
-      f['Action Needed'] = [...new Set(S.rows.map(r => r[1]))].filter(t);
-    }
+    const f = { 'Production Location': [td.dataset.l], 'Order in Cataligent': ['Yes'] };
+    if (td.dataset.c !== undefined) { const [, col, v] = LOC_CATS[+td.dataset.c]; f[col] = [v]; }
     goSheet(f, null);
   };
 }
 
-const MONTH_GROUPS = [['Overdue', 'od'], ['Launch Imminent', 'im'], ['Order', 'or'], ['Flag to Studio', 'fl'], ['At Risk', 'rk'], ['Update RID', 'rd'],
-  ['On Track', 'ok'], ['Asset Available', 'av'], ['Not Bought', 'nb']];
-const actionGroup = v => {
-  const g = groupOf('Action Needed', v);
-  return { od: 'Overdue', im: 'Launch Imminent', or: 'Order', fl: 'Flag to Studio', rk: 'At Risk', rd: 'Update RID', ok: 'On Track', av: 'Asset Available', nb: 'Not Bought' }[g] || 'On Track';
-};
+const MONTH_STATUS = ['Overdue', 'Flag to Studio', 'To Flag Studio', 'Risk Due Date', 'On Time', 'Available', 'Order', 'Not Bought'];
 function monthChart(rows) {
-  const c = S.ci, m = new Map();
+  const by = $('#monthBy').value, js = S.ci[by], jo = S.ci['Online From'], m = new Map();
   for (const r of rows) {
-    const ld = r[c['Launch Date']];
-    const key = /^\d{4}-\d{2}/.test(ld) ? ld.slice(0, 7) : 'No Date';
+    const d = r[jo], key = /^\d{4}-\d{2}/.test(d) ? d.slice(0, 7) : 'No Date';
     if (!m.has(key)) m.set(key, new Map());
-    const g = m.get(key), k = actionGroup(r[1]);
-    g.set(k, (g.get(k) || 0) + 1);
+    const g = m.get(key); g.set(r[js], (g.get(r[js]) || 0) + 1);
   }
   const keys = [...m.keys()].sort((a, b) => a === 'No Date' ? 1 : b === 'No Date' ? -1 : a.localeCompare(b));
-  $('#legMonth').innerHTML = MONTH_GROUPS.map(([l, g]) => `<span><span class="dot" style="--c:${barColor(g)}"></span>${l}</span>`).join('');
+  const present = MONTH_STATUS.filter(s => keys.some(k => m.get(k).has(s)));
+  $('#legMonth').innerHTML = present.map(s => `<span><span class="dot" style="--c:${barColor(groupOf(by, s))}"></span>${esc(s)}</span>`).join('');
   const max = Math.max(1, ...keys.map(k => [...m.get(k).values()].reduce((a, b) => a + b, 0)));
   const short = k => k === 'No Date' ? 'No date' : MONTHS[+k.slice(5) - 1].slice(0, 3) + ' ' + k.slice(2, 4);
   $('#chartMonth').innerHTML = keys.map(k => {
     const g = m.get(k), tot = [...g.values()].reduce((a, b) => a + b, 0);
-    const segs = MONTH_GROUPS.filter(([l]) => g.get(l)).map(([l, gg]) => `<div style="height:${g.get(l) * 200 / max}px;background:${barColor(gg)}"></div>`).join('');
+    const segs = present.filter(s => g.get(s)).map(s => `<div style="height:${g.get(s) * 200 / max}px;background:${barColor(groupOf(by, s))}"></div>`).join('');
     return `<div class="col" data-k="${k}" data-t="${tot}"><div class="tot">${fmt(tot)}</div><div class="stack">${segs}</div><div class="lab">${short(k)}</div></div>`;
   }).join('') || '<p class="muted">No data.</p>';
   const el = $('#chartMonth');
   el.onmousemove = e => {
     const col = e.target.closest('.col'); if (!col) return hideTip();
     const g = m.get(col.dataset.k), tot = +col.dataset.t;
-    tip(e, `<b>${short(col.dataset.k)}</b> · ${fmt(tot)} articles<br>` + MONTH_GROUPS.filter(([l]) => g.get(l)).map(([l]) => `${l}: <b>${fmt(g.get(l))}</b> (${pct(g.get(l), tot)})`).join('<br>'));
+    tip(e, `<b>${short(col.dataset.k)}</b> · ${fmt(tot)} articles<br>` + present.filter(s => g.get(s)).map(s => `${esc(by)} ${esc(s)}: <b>${fmt(g.get(s))}</b> (${pct(g.get(s), tot)})`).join('<br>'));
   };
   el.onmouseleave = hideTip;
   el.onclick = e => {
     const col = e.target.closest('.col'); if (!col) return; hideTip();
     const k = col.dataset.k;
-    const vals = [...new Set(S.rows.map(r => r[S.ci['Launch Date']]))].filter(v => k === 'No Date' ? !/^\d{4}-/.test(v) : String(v).startsWith(k));
-    goSheet({ 'Launch Date': vals });
+    if (k === 'No Date') return goSheet({ 'Month': ['No Date'] });
+    goSheet({ 'Month': [MONTHS[+k.slice(5) - 1]], 'Year': [k.slice(0, 4)] });
   };
 }
 
-const STATUS_ORDER = ['Overdue', 'Flag to Studio', 'Risk Due Date', 'On Time', 'Available', 'Order', 'Not Bought'];
 function statusByDim(rows) {
   const opts = DIMS.filter(d => d in S.ci);
   if (!opts.includes(S.dim)) S.dim = opts[0];
@@ -612,7 +603,7 @@ function stackedBars(sel, legSel, rows, dim, stCol) {
   let list = [...groups.entries()].map(([g, m]) => [g, m, [...m.values()].reduce((a, b) => a + b, 0)]);
   if (dim === 'Month') list.sort((a, b) => cmpVals(a[0], b[0], 'Month')); else list.sort((a, b) => b[2] - a[2]);
   list = list.slice(0, 15);
-  const present = STATUS_ORDER.filter(s => list.some(([, m]) => m.has(s)));
+  const present = MONTH_STATUS.filter(s => list.some(([, m]) => m.has(s)));
   $(legSel).innerHTML = present.map(s => `<span><span class="dot" style="--c:${barColor(groupOf(stCol, s))}"></span>${esc(s)}</span>`).join('');
   const max = Math.max(1, ...list.map(x => x[2]));
   $(sel).innerHTML = list.map(([g, m, tot]) => {
@@ -627,24 +618,22 @@ function stackedBars(sel, legSel, rows, dim, stCol) {
 }
 
 function upcoming(rows) {
-  const c = S.ci, days = +$('#horizon').value;
-  const list = rows.filter(r => {
-    const d = r[c['Days to Launch']];
-    return typeof d === 'number' && d >= 0 && d <= days && r[c['Inventory']] === 'Yes' &&
-      (r[c['Image Status']] !== 'Available' || r[c['Copy Status']] !== 'Available');
-  }).sort((a, b) => a[c['Days to Launch']] - b[c['Days to Launch']]);
-  $('#upcoming').innerHTML = list.length ? `<table class="mini"><thead><tr><th>ID</th><th>Action Needed</th><th>B2C Product Name</th><th>Launch Date</th><th class="r">Days</th><th>Image Status</th><th>Copy Status</th><th>Production Location</th></tr></thead><tbody>` +
-    list.slice(0, 300).map(r => `<tr><td class="click" data-id="${esc(r[0])}"><b>${esc(r[0])}</b></td><td>${cellHtml('Action Needed', r[1])}</td><td>${esc(r[c['B2C Product Name']])}</td><td>${esc(r[c['Launch Date']])}</td><td class="r">${r[c['Days to Launch']]}</td><td>${cellHtml('Image Status', r[c['Image Status']])}</td><td>${cellHtml('Copy Status', r[c['Copy Status']])}</td><td>${esc(r[c['Production Location']])}</td></tr>`).join('') +
-    `</tbody></table>${list.length > 300 ? `<p class="muted">Showing 300 of ${fmt(list.length)}.</p>` : ''}` : `<p class="muted">Nothing missing with a launch in the next ${days} days.</p>`;
+  const days = +$('#horizon').value;
+  const dl = r => { const d = val(r, 'Online From'); return /^\d{4}-\d{2}-\d{2}$/.test(d) ? Math.round((Date.parse(d) - Date.parse(S.today)) / 864e5) : null; };
+  const list = rows.map(r => [r, dl(r)]).filter(([r, d]) => d !== null && d >= 0 && d <= days && val(r, 'Inventory') === 'Yes' &&
+    (val(r, 'Image Status') !== 'Available' || val(r, 'Copy Status') !== 'Available')).sort((a, b) => a[1] - b[1]);
+  $('#upcoming').innerHTML = list.length ? `<table class="mini"><thead><tr><th>ID</th><th>B2C Product Name</th><th>Online From</th><th class="r">Days</th><th>Order in Cataligent</th><th>Image Status</th><th>Copy Status</th><th>Production Location</th></tr></thead><tbody>` +
+    list.slice(0, 300).map(([r, d]) => `<tr><td class="click" data-id="${esc(r[0])}"><b>${esc(r[0])}</b></td><td>${esc(val(r, 'B2C Product Name'))}</td><td>${esc(val(r, 'Online From'))}</td><td class="r">${d}</td><td>${cellHtml('Order in Cataligent', val(r, 'Order in Cataligent'))}</td><td>${cellHtml('Image Status', val(r, 'Image Status'))}</td><td>${cellHtml('Copy Status', val(r, 'Copy Status'))}</td><td>${esc(val(r, 'Production Location'))}</td></tr>`).join('') +
+    `</tbody></table>${list.length > 300 ? `<p class="muted">Showing 300 of ${fmt(list.length)}.</p>` : ''}` : `<p class="muted">Nothing missing with Online From in the next ${days} days.</p>`;
   $('#upcoming').onclick = e => { const td = e.target.closest('[data-id]'); if (td) goSheet({ 'ID': [td.dataset.id] }); };
 }
 
 function barList(sel, rows, col) {
   const j = S.ci[col], m = new Map();
   rows.forEach(r => { const v = String(r[j] ?? ''); m.set(v, (m.get(v) || 0) + 1); });
-  const list = [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const list = [...m.entries()].sort((a, b) => (STATUS_COLS.has(col) ? statusRank(a[0]) - statusRank(b[0]) : 0) || b[1] - a[1]).slice(0, 12);
   const max = Math.max(1, ...list.map(x => x[1]));
-  $(sel).innerHTML = list.map(([k, v]) => `<div class="row" data-v="${esc(k)}" title="${esc(k)}: ${fmt(v)}"><div class="lab"><span>${esc(k || '(Blank)')}</span></div><div><div class="bar" style="width:${v * 100 / max}%;background:${barColor(groupOf(col, k))}"></div></div><div class="n">${fmt(v)}</div></div>`).join('') || '<p class="muted">No data.</p>';
+  $(sel).innerHTML = list.map(([k, v]) => `<div class="row" data-v="${esc(k)}" title="${esc(k)}: ${fmt(v)} (${pct(v, rows.length)})"><div class="lab"><span class="dot" style="--c:${barColor(groupOf(col, k))}"></span><span>${esc(k || '(Blank)')}</span></div><div><div class="bar" style="width:${v * 100 / max}%;background:${barColor(groupOf(col, k))}"></div></div><div class="n">${fmt(v)}</div></div>`).join('') || '<p class="muted">No data.</p>';
   $(sel).onclick = e => { const r = e.target.closest('.row'); if (r) goSheet({ [col]: [r.dataset.v] }); };
 }
 
@@ -654,23 +643,17 @@ function sources() {
     <dt>SSR</dt><dd>${esc(f.ssr)} · ${fmt(m.ssr.articles)} unique articles</dd>
     <dt>Cataligent</dt><dd>${esc(f.cat)} · ${fmt(m.cataligent.rows_in_file ?? m.cataligent.rows)} rows in file · ${fmt(m.cataligent.articles)} SSR articles with an order</dd>
     <dt>Inventory</dt><dd>${esc(f.inv)} · ${fmt(m.inventory.rows_in_file ?? m.inventory.lines)} rows in file · ${fmt(m.inventory.articles)} SSR articles found</dd>
-    <dt>Compared with</dt><dd>${m.compared_with_previous ? `previous load · ${fmt(m.launch_changes)} launch date change(s)` : 'nothing (first load)'}</dd></dl>` +
+    <dt>NOVA Image</dt><dd>from SSR column "${esc(m.ssr.nova_column)}"</dd></dl>` +
     warningsList(m).map(w => `<div class="warn">! ${esc(w)}</div>`).join('');
 }
 
 /* ------------------------------------------------ rules tab */
 function renderRules() {
-  $('#rules').innerHTML = `<p class="intro"><b>Evaluation order:</b> Inventory → PIM Image → PIM Copy → NOVA Image → Order in Cataligent → Cataligent columns → Image Due Date Status → Copy Due Date Status → Change RID → Image Status → Copy Status → Action Needed.<br>
-    <b>Business priority:</b> Not Bought → Order → date checks → RID check. <b>TODAY</b> is the system date when the app is opened; date states are never reused from another day.</p>` +
+  $('#rules').innerHTML = `<p class="intro"><b>Evaluation order:</b> ${esc(EVAL_ORDER)}.<br>
+    <b>Business priority:</b> Not Bought → Order → date checks → RID check. <b>TODAY</b> is the system date when the app is opened; date states are recalculated every time.<br>
+    <b>Key:</b> Article ID (Inventory: the ID before " | "). Every SSR article is kept once; nothing is removed.</p>` +
     ENGINE.RULES.map(([t, head, body]) => `<h3>${esc(t)}</h3><table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>` +
-      body.map(r => `<tr>${r.map((v, k) => `<td>${head[k] === 'Action Needed' ? cellHtml('Action Needed', v) : esc(v)}</td>`).join('')}</tr>`).join('') + '</tbody></table>').join('') +
-    `<h3>Pending rules (not applied until confirmed)</h3><table><thead><tr><th>Rule from the flag diagram</th></tr></thead><tbody>
-      <tr><td>Article Status = Dropped → No Action Needed - Dropped (right after Not Bought)</td></tr>
-      <tr><td>Special Usage = PROMO NON-COMMERCIAL → No Action Needed - Promo Non-Commercial</td></tr>
-      <tr><td>Order inserted less than 2 weeks ago and nothing overdue → No Action Needed - Too Early (on track)</td></tr>
-      <tr><td>≤ 2 weeks to RID and no asset → urgent flag, even if the order is recent</td></tr>
-      <tr><td>Sample received in studio (Product Receipt Status) without Image Due Date → Flag to Studio to request the date</td></tr>
-      <tr><td>No sample and no ETA / Shipment Type (blank or Not Applicable) → flag the Production Location owner</td></tr></tbody></table>`;
+      body.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('') + '</tbody></table>').join('');
 }
 
 /* ------------------------------------------------ tooltip / toast */
@@ -713,8 +696,7 @@ async function processUpload() {
     for (const f of picked) files.push({ name: f.name, buf: await f.arrayBuffer() });
     const sources = await ENGINE.readSources(files, busy);
     await busy('Crossing SSR, Cataligent and Inventory…');
-    const prev = await DB.get('prepared');
-    const prepared = ENGINE.prepare(sources, prev ? prev.snap : null);  // throws before anything is stored
+    const prepared = ENGINE.prepare(sources);  // throws before anything is stored
     await DB.set('prepared', prepared);
     S.prepared = prepared;
     closeUpload();
@@ -749,11 +731,6 @@ function wire() {
 
   let st;
   $('#search').oninput = e => { clearTimeout(st); st = setTimeout(() => { S.search = e.target.value.trim().toLowerCase(); applyFilters(); }, 200); };
-  $('#threshold').onchange = e => {
-    const v = Math.max(0, Math.min(60, Math.round(+e.target.value)));
-    S.threshold = Number.isFinite(v) ? v : 10; e.target.value = S.threshold;
-    savePrefs(); evaluateNow(); toast(`Launch Imminent threshold: ${S.threshold} days`);
-  };
   $('#grid').addEventListener('scroll', () => requestAnimationFrame(() => renderBody(false)));
   window.addEventListener('resize', () => renderBody(true));
 
@@ -798,6 +775,7 @@ function wire() {
   $('#useFilters').onchange = renderDash;
   $('#dimSelect').onchange = e => { S.dim = e.target.value; savePrefs(); renderDash(); };
   $('#horizon').onchange = () => upcoming(dashRows());
+  $('#monthBy').onchange = () => monthChart(dashRows());
   // A new day while the app is open → recalculate every date rule.
   const recheck = () => { if (todayISO() !== S.today) evaluateNow(); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) recheck(); });
