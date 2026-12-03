@@ -136,6 +136,8 @@ function warningsList(m) {
   if (m.cataligent.ids_with_multiple_orders) w.push(`Cataligent: ${fmt(m.cataligent.ids_with_multiple_orders)} article(s) had more than one order; the order with the most recent RID was used.`);
   if (m.ssr.invalid_online_from) w.push(`SSR: ${fmt(m.ssr.invalid_online_from)} article(s) have no valid Online From date (Month / Year = "No Date").`);
   if (!m.cataligent.has_copy_due) w.push('Cataligent has no US Copy Due Date column: Copy Due Date Status and Copy Status use Image Due Date.');
+  if (!m.inventory.articles) w.push('Inventory: none of the SSR article IDs was found in the Inventory file, so every article is Not Bought.');
+  if (!m.cataligent.articles) w.push('Cataligent: none of the SSR article IDs was found in the Cataligent file, so every bought article is Order.');
   if (!m.holiday_from) w.push('No "Holiday Category" column was found in the SSR or Cataligent file: the column is empty.');
   return w;
 }
