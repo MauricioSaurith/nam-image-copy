@@ -11,14 +11,14 @@ const ENGINE = (() => {
 
   const COLUMNS = ['ID', 'Action Needed', 'Campaign', 'B2C Product Name', 'Sport', 'Activity', 'Label', 'Month', 'Year',
     'Preview From', 'Online From', 'Online To', 'Launch Date', 'Launch Source', 'Days to Launch', 'Launch Date Changed',
-    'Inventory', 'Inventory Total', 'PIM Image', 'NOVA Image', 'Image Launch Date', 'Image Due Date', 'Image Status',
+    'Inventory', 'Inventory Total', 'Inventory Detail', 'PIM Image', 'NOVA Image', 'Image Launch Date', 'Image Due Date', 'Image Status',
     'PIM Copy', 'US Copy Due Date', 'Copy Status', 'Order in Cataligent', 'RID', 'Production Location',
     'Product Receipt Status', 'Change RID', 'Image Due Date Status', 'Copy Due Date Status', 'US Copy Availability',
     'Launch Date Change Detail'];
   const GROUPS = [
     ['ARTICLE DETAILS', ['ID', 'Action Needed', 'Campaign', 'B2C Product Name', 'Sport', 'Activity', 'Label']],
     ['LAUNCH DETAILS', ['Month', 'Year', 'Preview From', 'Online From', 'Online To', 'Launch Date', 'Launch Source', 'Days to Launch', 'Launch Date Changed']],
-    ['MARKET / STOCK', ['Inventory', 'Inventory Total']],
+    ['MARKET / STOCK', ['Inventory', 'Inventory Total', 'Inventory Detail']],
     ['IMAGE', ['PIM Image', 'NOVA Image', 'Image Launch Date', 'Image Due Date', 'Image Status']],
     ['COPY', ['PIM Copy', 'US Copy Due Date', 'Copy Status']],
     ['CATALIGENT', ['Order in Cataligent', 'RID', 'Production Location', 'Product Receipt Status', 'Change RID',
@@ -150,23 +150,42 @@ const ENGINE = (() => {
   }
 
   /* ------------------------------------------------------------ loaders */
+  /** Inventory Total = the sum of the numeric cells of the article's row (what Excel SUM gives for that row, ID excluded).
+      If the article is on several rows with the same sum, that sum is used once (rows are not added together).
+      If its rows have different sums, the highest one is used and the detail says so. */
   function loadInventory(rows) {
     const h = findHeader(rows, ['Article Details']);
     if (h < 0) throw new Error('Inventory file: required column "Article Details" (ID | Name) not found. Nothing was processed.');
-    const idCol = rows[h].map(norm).indexOf('article details');
-    const totals = new Map(); let skipped = 0, lines = 0, repeated = 0;
+    const headers = rows[h].map(text);
+    const idCol = headers.map(norm).indexOf('article details');
+    const round = x => Math.round(x * 1e6) / 1e6;
+    const byId = new Map(); let skipped = 0, lines = 0;
     for (const r of rows.slice(h + 1)) {
       const raw = text(r[idCol]);
       if (!raw || !raw.includes('|') || /^(grand )?totals?$|^totales$/i.test(raw)) { skipped++; continue; }
       const id = cleanId(raw);
       if (!id) { skipped++; continue; }
       lines++;
-      let s = 0;
-      r.forEach((c, j) => { if (j !== idCol) { const x = number(c); if (x !== null) s += x; } });
-      if (totals.has(id)) repeated++;
-      totals.set(id, (totals.get(id) || 0) + s);
+      const parts = [];
+      r.forEach((c, j) => { if (j !== idCol && typeof c === 'number' && isFinite(c)) parts.push([headers[j] || XLSX.letter(j), c]); });
+      const sum = round(parts.reduce((a, [, v]) => a + v, 0));
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push({ sum, parts });
     }
-    return [totals, { lines, skipped, articles: totals.size, repeated_ids: repeated }];
+    const totals = new Map(); let multi = 0, differing = 0;
+    const show = x => x.parts.length ? x.parts.map(([c, v]) => `${c} ${v}`).join(' + ') + ` = ${x.sum}` : 'No numeric values = 0';
+    for (const [id, list] of byId) {
+      const sums = [...new Set(list.map(x => x.sum))];
+      if (list.length > 1) multi++;
+      if (sums.length === 1) {
+        totals.set(id, { total: sums[0], detail: show(list[0]) + (list.length > 1 ? ` (same sum on ${list.length} rows, counted once)` : '') });
+      } else {
+        differing++;
+        const best = list.reduce((a, b) => (b.sum > a.sum ? b : a));
+        totals.set(id, { total: best.sum, detail: `${list.length} rows with different sums (${list.map(x => x.sum).join(', ')}), highest used: ` + show(best) });
+      }
+    }
+    return [totals, { lines, skipped, articles: totals.size, ids_on_several_rows: multi, ids_with_different_rows: differing }];
   }
 
   function loadCataligent(rows) {
@@ -251,7 +270,7 @@ const ENGINE = (() => {
           detail = parts.length ? parts.join('; ') : 'No Change';
         }
       }
-      const invTotal = inv.has(id) ? inv.get(id) : null;
+      const invRec = inv.get(id), invTotal = invRec ? invRec.total : null, invDetail = invRec ? invRec.detail : 'Not found in Inventory';
       recs.push({
         id: text(r[cols['ID']]).trim(), key: id,
         campaign: text(r[cols['Campaign']]), name: text(r[cols['B2C Product Name']]), sport: text(r[cols['Sport']]),
@@ -259,11 +278,11 @@ const ENGINE = (() => {
         preview, online, onlineTo: isoOrNull(r[cols['Online To']]),
         pimImage: has(r[cols['PIM Image']]), pimCopy: has(r[cols['PIM Copy']]),
         nova: nova.some(i => { const v = r[i]; if (typeof v === 'number') return v > 0; const s = text(v); return /^yes$/i.test(s) || (number(s) ?? 0) > 0; }),
-        invTotal, cat: cat.get(id) || null, changed, detail,
+        invTotal, invDetail, cat: cat.get(id) || null, changed, detail,
       });
     }
     const meta = {
-      loaded_at: new Date().toISOString(),
+      version: 'v1.1', loaded_at: new Date().toISOString(),
       files: { ssr: sources.ssr.name, cat: sources.cat.name, inv: sources.inv.name },
       ssr: { articles: recs.length, duplicate_ids: dupIds.size, duplicate_examples: [...dupIds].slice(0, 15), invalid_online_from: badOnline },
       cataligent: catInfo, inventory: invInfo, compared_with_previous: !!prevSnap,
@@ -296,6 +315,7 @@ const ENGINE = (() => {
     o['Days to Launch'] = dtl === null ? 'No Launch Date' : dtl;
     o['Launch Date Changed'] = p.changed; o['Launch Date Change Detail'] = p.detail;
     o['Inventory Total'] = p.invTotal === null ? 'Not Found' : p.invTotal;
+    o['Inventory Detail'] = p.invDetail;
 
     // 4 / 5.1 Inventory — absolute priority
     if (p.invTotal === null || p.invTotal <= 0) {
@@ -426,7 +446,8 @@ const ENGINE = (() => {
       ['Inventory = Not Bought', 'Every new column shows Not Bought (PIM Image, PIM Copy, NOVA Image, Order in Cataligent, RID, Image Due Date, Image Launch Date, Production Location, Product Receipt Status, US Copy Availability, US Copy Due Date, Image/Copy Due Date Status, Change RID, Image Status, Copy Status and every imported Cataligent column). No other rule runs. Launch Date columns still show their PIM dates.'],
     ]],
     ['5.1 Inventory', ['Condition', 'Value'], [
-      ['Not found in Inventory', 'Not Bought'], ['Inventory Total = 0', 'Not Bought'], ['Inventory Total > 0', 'Yes'],
+      ['Inventory Total', 'Sum of the numeric cells of the article row in the Inventory file (as Excel SUM; text is ignored). If the article is on several rows with the same sum, it is counted once; if the sums differ, the highest is used. Inventory Detail shows the columns and values used.'],
+      ['Not found in Inventory', 'Not Bought'], ['Inventory Total = 0 (or less)', 'Not Bought'], ['Inventory Total > 0', 'Yes'],
     ]],
     ['5.2 PIM Image (DAD Primary Product Image)', ['Condition', 'Value'], [['Has a value', 'Yes'], ['Empty', 'No']]],
     ['5.3 PIM Copy (B2C Copy Short)', ['Condition', 'Value'], [['Has a value', 'Yes'], ['Empty', 'No']]],

@@ -47,7 +47,7 @@ const PRESETS = [
   { id: 'rd', label: 'Update RID', test: v => v === 'Update RID' },
 ];
 const WIDTH = { 'ID': 96, 'Action Needed': 270, 'B2C Product Name': 220, 'Campaign': 170, 'Month': 96, 'Year': 64,
-  'Days to Launch': 96, 'Launch Source': 100, 'Inventory Total': 110, 'Production Location': 150, 'Launch Date Change Detail': 260 };
+  'Days to Launch': 96, 'Launch Source': 100, 'Inventory Total': 110, 'Inventory Detail': 320, 'Production Location': 150, 'Launch Date Change Detail': 260 };
 const colW = c => S.widths[c] || WIDTH[c] || (STATUS_COLS.has(c) ? 140 : 118);
 
 const S = {
@@ -83,7 +83,7 @@ function done() { $('#busy').classList.add('hidden'); }
 async function load() {
   S.prepared = await DB.get('prepared');
   restorePrefs();
-  if (S.prepared && (S.prepared.meta || {}).version) {
+  if (S.prepared && (S.prepared.meta || {}).version !== 'v1.1') {
     // Stored by another version of the rules: the source files must be processed again.
     S.prepared = null; await DB.clear();
     toast('The rules changed: upload the three files again.', true);
@@ -138,6 +138,7 @@ function warningsList(m) {
   if (m.ssr.duplicate_ids) w.push(`SSR: ${fmt(m.ssr.duplicate_ids)} article ID(s) appeared more than once; one row was kept for each (e.g. ${m.ssr.duplicate_examples.slice(0, 5).join(', ')}).`);
   if (m.cataligent.ids_with_multiple_orders) w.push(`Cataligent: ${fmt(m.cataligent.ids_with_multiple_orders)} article(s) had more than one order; the order with the most recent RID was used.`);
   if (m.ssr.invalid_online_from) w.push(`SSR: ${fmt(m.ssr.invalid_online_from)} article(s) have no valid Online From date (Month / Year = "No Date").`);
+  if (m.inventory.ids_with_different_rows) w.push(`Inventory: ${fmt(m.inventory.ids_with_different_rows)} article(s) appear on several rows with different sums; the highest sum was used (see Inventory Detail).`);
   if (!m.inventory.articles) w.push('Inventory: none of the SSR article IDs was found in the Inventory file, so every article is Not Bought.');
   if (!m.cataligent.articles) w.push('Cataligent: none of the SSR article IDs was found in the Cataligent file, so every bought article is Order.');
   if (!m.cataligent.has_copy_due) w.push('Cataligent has no US Copy Due Date column: Copy Status uses Image Due Date.');
@@ -394,7 +395,7 @@ const HEAD_COLORS = {
   'COPY': ['FFF176', 'FFF9C4', '000000'], 'CATALIGENT': ['595959', 'D9D9D9', 'FFFFFF'], 'CATALIGENT DATA': ['A6A6A6', 'EDEDED', '000000'],
 };
 const XW = { 'ID': 11, 'Action Needed': 38, 'Campaign': 24, 'B2C Product Name': 32, 'Sport': 14, 'Activity': 14, 'Label': 14, 'Month': 11, 'Year': 7,
-  'Launch Source': 10, 'Days to Launch': 9, 'Launch Date Changed': 11, 'Inventory': 11, 'Inventory Total': 11, 'PIM Image': 10, 'NOVA Image': 10,
+  'Launch Source': 10, 'Days to Launch': 9, 'Launch Date Changed': 11, 'Inventory': 11, 'Inventory Total': 11, 'Inventory Detail': 60, 'PIM Image': 10, 'NOVA Image': 10,
   'PIM Copy': 10, 'Image Status': 15, 'Copy Status': 15, 'Order in Cataligent': 11, 'Production Location': 18, 'Product Receipt Status': 16,
   'Change RID': 11, 'Image Due Date Status': 17, 'Copy Due Date Status': 17, 'US Copy Availability': 14, 'Launch Date Change Detail': 40 };
 
