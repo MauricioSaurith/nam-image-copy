@@ -83,7 +83,7 @@ function done() { $('#busy').classList.add('hidden'); }
 async function load() {
   S.prepared = await DB.get('prepared');
   restorePrefs();
-  if (S.prepared && (S.prepared.meta || {}).version !== 'v1.2') {
+  if (S.prepared && (S.prepared.meta || {}).version !== 'v1.3') {
     // Stored by another version of the rules: the source files must be processed again.
     S.prepared = null; await DB.clear();
     toast('The rules changed: upload the three files again.', true);
@@ -140,6 +140,7 @@ function warningsList(m) {
   if (m.ssr.invalid_online_from) w.push(`SSR: ${fmt(m.ssr.invalid_online_from)} article(s) have no valid Online From date (Month / Year = "No Date").`);
   if (!m.inventory.articles) w.push('Inventory: none of the SSR article IDs was found in the Inventory file, so every article is Not Bought.');
   if (!m.cataligent.articles) w.push('Cataligent: none of the SSR article IDs was found in the Cataligent file, so every bought article is Order.');
+  if (!m.cataligent.has_image_completion) w.push('Cataligent has no "Image Completion" column: images are checked only in the SSR (PIM Image and NOVA).');
   if (!m.cataligent.has_copy_due) w.push('Cataligent has no US Copy Due Date column: Copy Status uses Image Due Date.');
   return w;
 }

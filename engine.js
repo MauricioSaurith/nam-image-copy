@@ -178,6 +178,8 @@ const ENGINE = (() => {
     let copyDue = -1;
     for (const a of CAT_COPY_DUE) { copyDue = n.indexOf(norm(a)); if (copyDue >= 0) break; }
     const used = new Set([...Object.values(cols), copyDue]);
+    // "Image Completion" (exact name, not the Nova one): Yes means the image already exists.
+    const imgDoneCol = n.indexOf('image completion');
     // Remaining Cataligent columns, in their original order (blank headers skipped, names made unique).
     const extra = [], seen = new Set(COLUMNS);
     headers.forEach((hd, i) => {
@@ -198,18 +200,21 @@ const ENGINE = (() => {
         copyDue: copyDue >= 0 ? isoOrNull(r[copyDue]) : null,
         loc: text(r[cols['Production Location']]), receipt: text(r[cols['Product Receipt Status']]),
         usCopy: text(r[cols['US Copy Availability']]),
+        imgDone: imgDoneCol >= 0 && /^yes$/i.test(text(r[imgDoneCol])),
         extra: extra.map(([, i]) => { const v = r[i]; return v instanceof Date ? iso(v) : (v === null || v === undefined ? '' : v); }),
       };
       const prev = byId.get(id);
       if (prev) {
         multi++; multiIds.add(id);
+        const done = prev.imgDone || rec.imgDone; // Image Completion = Yes on any order of the article counts
         if ((rec.rid || '') > (prev.rid || '')) byId.set(id, rec); // keep the order with the most recent RID
+        byId.get(id).imgDone = done;
       } else byId.set(id, rec);
     }
     const dateExtra = extra.map(([, i]) => rows.slice(h + 1, h + 400).some(r => r[i] instanceof Date));
     return [byId, {
       rows: rows.length - h - 1, articles: byId.size, ids_with_multiple_orders: multiIds.size, extra_orders: multi,
-      has_copy_due: copyDue >= 0, extra: extra.map(e => e[0]), extra_dates: dateExtra,
+      has_copy_due: copyDue >= 0, has_image_completion: imgDoneCol >= 0, extra: extra.map(e => e[0]), extra_dates: dateExtra,
     }];
   }
 
@@ -263,7 +268,7 @@ const ENGINE = (() => {
       });
     }
     const meta = {
-      version: 'v1.2', loaded_at: new Date().toISOString(),
+      version: 'v1.3', loaded_at: new Date().toISOString(),
       files: { ssr: sources.ssr.name, cat: sources.cat.name, inv: sources.inv.name },
       ssr: { articles: recs.length, duplicate_ids: dupIds.size, duplicate_examples: [...dupIds].slice(0, 15), invalid_online_from: badOnline },
       cataligent: catInfo, inventory: invInfo, compared_with_previous: !!prevSnap,
@@ -310,7 +315,8 @@ const ENGINE = (() => {
     o['PIM Image'] = p.pimImage ? 'Yes' : 'No';                // 5.2
     o['PIM Copy'] = p.pimCopy ? 'Yes' : 'No';                  // 5.3
     o['NOVA Image'] = p.nova ? 'Yes' : 'No';                   // 5.4
-    const hasImage = p.pimImage || p.nova, hasCopy = p.pimCopy;
+    // Image exists if SSR says so (PIM image or NOVA) OR Cataligent says Image Completion = Yes.
+    const hasImage = p.pimImage || p.nova || !!(p.cat && p.cat.imgDone), hasCopy = p.pimCopy;
     const c = p.cat;
     let extra;
     if (!c) {                                                  // 5.5 not in Cataligent
@@ -454,7 +460,7 @@ const ENGINE = (() => {
     ]],
     ['5.10 Image Status', ['#', 'Condition', 'Value'], [
       ['1', 'Inventory = Not Bought', 'Not Bought'], ['2', 'Order in Cataligent = Order', 'Order'], ['3', 'PIM Image = Yes', 'Available'],
-      ['4', 'PIM Image = No and NOVA Image = Yes', 'Available'], ['5', 'Image Due Date empty', 'Flag to Studio'],
+      ['4', 'PIM Image = No and NOVA Image = Yes', 'Available'], ['4b', 'Cataligent Image Completion = Yes (any order of the article)', 'Available'], ['5', 'Image Due Date empty', 'Flag to Studio'],
       ['6', 'TODAY > Image Due Date', 'Overdue'], ['7', '(Launch Date − Image Due Date) < 7 days', 'Risk Due Date'], ['8', 'Otherwise', 'On Time'],
     ]],
     ['5.11 Copy Status', ['#', 'Condition', 'Value'], [
@@ -464,7 +470,7 @@ const ENGINE = (() => {
     ]],
     ['6. Action Needed (first match wins)', ['#', 'Condition', 'Action Needed', 'Report to'], [
       ['1', 'Inventory = Not Bought', 'No Action Needed - Not Bought', '—'],
-      ['2', 'Has image (PIM or NOVA) and has copy (PIM)', 'No Action Needed - Asset Available', '—'],
+      ['2', 'Has image (PIM, NOVA or Cataligent Image Completion = Yes) and has copy (PIM)', 'No Action Needed - Asset Available', '—'],
       ['3', 'Not in Cataligent, image and copy missing', 'Action Needed - Order Image & Copy', 'Cataligent order owner'],
       ['4', 'Not in Cataligent, only image missing', 'Action Needed - Order Image', 'Cataligent order owner'],
       ['5', 'Not in Cataligent, only copy missing', 'Action Needed - Order Copy', 'Cataligent order owner'],
